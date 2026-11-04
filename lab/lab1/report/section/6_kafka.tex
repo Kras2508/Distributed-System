@@ -17,7 +17,7 @@ The provided manifest \texttt{kafka.yaml} contains three objects:
 \begin{itemize}
   \item a \textbf{ConfigMap} \texttt{kafka-config} holding the shared \texttt{base.properties} (roles, listeners, log directory, quorum voters);
   \item a headless \textbf{Service} \texttt{kafka-service} (\texttt{clusterIP: None}), which gives every pod a stable DNS name such as \texttt{kafka-0.kafka-service.kafka.svc.cluster.local}. Pod IPs change whenever a pod is recreated, but these names do not;
-  \item a \textbf{StatefulSet} \texttt{kafka} with two replicas. Pods get stable names (\texttt{kafka-0}, \texttt{kafka-1}) and each one gets its own 10\,Gi PersistentVolumeClaim from \texttt{volumeClaimTemplates}. At start-up each pod derives \texttt{node.id} from its name, appends its \texttt{advertised.listeners}, formats its storage with a fixed cluster ID and starts the server.
+  \item a \textbf{StatefulSet} \texttt{kafka} with two replicas. Pods get stable names (\texttt{kafka-0}, \texttt{kafka-1}) and each one gets its own 10\,Gi PersistentVolumeClaim from \texttt{volumeClaimTemplates}. At start-up each pod derives \texttt{node.id} from its name, appends its \texttt{advertised.\allowbreak listeners}, formats its storage with a fixed cluster ID and starts the server.
 \end{itemize}
 
 \begin{lstlisting}[style=term]

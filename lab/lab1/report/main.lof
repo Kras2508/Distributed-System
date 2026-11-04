@@ -1,0 +1,27 @@
+\babel@toc {vietnamese}{}\relax 
+\babel@toc {vietnamese}{}\relax 
+\contentsline {figure}{\numberline {1}{\ignorespaces Topology of the two-node cluster (pod placement as observed in the final three-broker run).}}{5}{figure.caption.4}%
+\contentsline {figure}{\numberline {2}{\ignorespaces Host names resolved through \texttt {/etc/hosts} and reachability between the two nodes.}}{6}{figure.caption.7}%
+\contentsline {figure}{\numberline {3}{\ignorespaces Master: swap is off, SELinux is permissive and \texttt {firewalld} is disabled.}}{7}{figure.caption.8}%
+\contentsline {figure}{\numberline {4}{\ignorespaces Master: kernel modules and sysctl parameters required by Kubernetes.}}{8}{figure.caption.9}%
+\contentsline {figure}{\numberline {5}{\ignorespaces Worker: swap is off, \texttt {ufw} is disabled and the kernel parameters are set.}}{8}{figure.caption.10}%
+\contentsline {figure}{\numberline {6}{\ignorespaces Master: Calico interfaces excluded from NetworkManager.}}{8}{figure.caption.11}%
+\contentsline {figure}{\numberline {7}{\ignorespaces Master: containerd configuration, services and tool versions.}}{9}{figure.caption.12}%
+\contentsline {figure}{\numberline {8}{\ignorespaces Worker: containerd configuration, services and tool versions.}}{9}{figure.caption.13}%
+\contentsline {figure}{\numberline {9}{\ignorespaces Both nodes are \texttt {Ready} (Figure 4 of the lab guide).}}{10}{figure.caption.14}%
+\contentsline {figure}{\numberline {10}{\ignorespaces All system pods are running (Figure 3 of the lab guide).}}{10}{figure.caption.15}%
+\contentsline {figure}{\numberline {11}{\ignorespaces The \texttt {web-app} service of type \texttt {NodePort} (\texttt {80:32252/TCP}).}}{11}{figure.caption.16}%
+\contentsline {figure}{\numberline {12}{\ignorespaces The two Nginx replicas run on different nodes.}}{11}{figure.caption.17}%
+\contentsline {figure}{\numberline {13}{\ignorespaces The Nginx welcome page opened through the NodePort.}}{11}{figure.caption.18}%
+\contentsline {figure}{\numberline {14}{\ignorespaces The two Kafka brokers are running, one on each node (Figure 10 of the lab guide).}}{12}{figure.caption.19}%
+\contentsline {figure}{\numberline {15}{\ignorespaces Topic \texttt {lab-1-p} with two partitions, led by brokers 0 and 1 (replication factor 1, the default).}}{13}{figure.caption.20}%
+\contentsline {figure}{\numberline {16}{\ignorespaces Producer and consumer with two brokers: ten records on topic \texttt {lab-1}, partition 0, offsets 10--19.}}{14}{figure.caption.21}%
+\contentsline {figure}{\numberline {17}{\ignorespaces Differences between the original two-broker manifest and the three-broker manifest.}}{15}{figure.caption.22}%
+\contentsline {figure}{\numberline {18}{\ignorespaces Kafka resources after scaling: StorageClass, StatefulSet (3/3), headless Service, ConfigMap and three bound PVCs.}}{16}{figure.caption.23}%
+\contentsline {figure}{\numberline {19}{\ignorespaces Three brokers running across the two nodes.}}{16}{figure.caption.24}%
+\contentsline {figure}{\numberline {20}{\ignorespaces The KRaft quorum has three voters and no follower lag.}}{16}{figure.caption.25}%
+\contentsline {figure}{\numberline {21}{\ignorespaces Topic \texttt {lab-1-ex}: three partitions, three replicas, all replicas in sync.}}{17}{figure.caption.26}%
+\contentsline {figure}{\numberline {22}{\ignorespaces No partition is without a leader: the list of unavailable partitions is empty (0 lines).}}{17}{figure.caption.27}%
+\contentsline {figure}{\numberline {23}{\ignorespaces Producer on the master and consumer on the worker with three brokers (topic \texttt {lab-1-ex}).}}{18}{figure.caption.28}%
+\contentsline {figure}{\numberline {24}{\ignorespaces Two consumers in the same group: the worker reads partition 2, the master reads partitions 0 and 1.}}{19}{figure.caption.29}%
+\contentsline {figure}{\numberline {25}{\ignorespaces Partition assignment and offsets of consumer group \texttt {test-group} (lag 0 on every partition).}}{19}{figure.caption.30}%

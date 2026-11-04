@@ -1,0 +1,112 @@
+\relax 
+\providecommand\hyper@newdestlabel[2]{}
+\providecommand\HyField@AuxAddToFields[1]{}
+\providecommand\HyField@AuxAddToCoFields[2]{}
+\providecommand \babel@aux [2]{\global \let \babel@toc \@gobbletwo }
+\@nameuse{bbl@beforestart}
+\catcode `"\active 
+\babel@aux{vietnamese}{}
+\babel@aux{vietnamese}{}
+\@writefile{toc}{\contentsline {section}{\numberline {1}Introduction}{4}{section.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {1.1}Objectives}{4}{subsection.1.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {1.2}Scope and deviations from the lab guide}{4}{subsection.1.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {1.3}Deliverables}{4}{subsection.1.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {2}Environment and Topology}{5}{section.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.1}Cluster topology}{5}{subsection.2.1}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces Topology of the two-node cluster (pod placement as observed in the final three-broker run).}}{5}{figure.caption.4}\protected@file@percent }
+\providecommand*\caption@xref[2]{\@setref\relax\@undefined{#1}}
+\newlabel{fig:topology}{{1}{5}{Topology of the two-node cluster (pod placement as observed in the final three-broker run)}{figure.caption.4}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.2}Software versions}{5}{subsection.2.2}\protected@file@percent }
+\@writefile{lot}{\contentsline {table}{\numberline {1}{\ignorespaces Software used on each node.}}{5}{table.caption.5}\protected@file@percent }
+\newlabel{tab:versions}{{1}{5}{Software used on each node}{table.caption.5}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.3}Networking}{5}{subsection.2.3}\protected@file@percent }
+\@writefile{lot}{\contentsline {table}{\numberline {2}{\ignorespaces Node addresses in \texttt  {/etc/hosts} on both machines.}}{6}{table.caption.6}\protected@file@percent }
+\newlabel{tab:hosts}{{2}{6}{Node addresses in \texttt {/etc/hosts} on both machines}{table.caption.6}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {2}{\ignorespaces Host names resolved through \texttt  {/etc/hosts} and reachability between the two nodes.}}{6}{figure.caption.7}\protected@file@percent }
+\newlabel{fig:hosts-ping.png}{{2}{6}{Host names resolved through \texttt {/etc/hosts} and reachability between the two nodes}{figure.caption.7}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {3}Node Preparation}{6}{section.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.1}Disabling swap}{6}{subsection.3.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.2}SELinux and firewall}{7}{subsection.3.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.3}Host names and kernel networking}{7}{subsection.3.3}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces Master: swap is off, SELinux is permissive and \texttt  {firewalld} is disabled.}}{7}{figure.caption.8}\protected@file@percent }
+\newlabel{fig:master-system.png}{{3}{7}{Master: swap is off, SELinux is permissive and \texttt {firewalld} is disabled}{figure.caption.8}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {4}{\ignorespaces Master: kernel modules and sysctl parameters required by Kubernetes.}}{8}{figure.caption.9}\protected@file@percent }
+\newlabel{fig:master-kernel.png}{{4}{8}{Master: kernel modules and sysctl parameters required by Kubernetes}{figure.caption.9}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {5}{\ignorespaces Worker: swap is off, \texttt  {ufw} is disabled and the kernel parameters are set.}}{8}{figure.caption.10}\protected@file@percent }
+\newlabel{fig:worker-system.png}{{5}{8}{Worker: swap is off, \texttt {ufw} is disabled and the kernel parameters are set}{figure.caption.10}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.4}NetworkManager and Calico (Fedora only)}{8}{subsection.3.4}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {6}{\ignorespaces Master: Calico interfaces excluded from NetworkManager.}}{8}{figure.caption.11}\protected@file@percent }
+\newlabel{fig:master-networkmanager.png}{{6}{8}{Master: Calico interfaces excluded from NetworkManager}{figure.caption.11}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {4}Kubernetes Cluster}{9}{section.4}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.1}Container runtime and Kubernetes packages}{9}{subsection.4.1}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {7}{\ignorespaces Master: containerd configuration, services and tool versions.}}{9}{figure.caption.12}\protected@file@percent }
+\newlabel{fig:master-containerd.png}{{7}{9}{Master: containerd configuration, services and tool versions}{figure.caption.12}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {8}{\ignorespaces Worker: containerd configuration, services and tool versions.}}{9}{figure.caption.13}\protected@file@percent }
+\newlabel{fig:worker-containerd.png}{{8}{9}{Worker: containerd configuration, services and tool versions}{figure.caption.13}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.2}Initialising the control plane}{9}{subsection.4.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.3}Joining the worker}{10}{subsection.4.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.4}Verification}{10}{subsection.4.4}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {9}{\ignorespaces Both nodes are \texttt  {Ready} (Figure 4 of the lab guide).}}{10}{figure.caption.14}\protected@file@percent }
+\newlabel{fig:nodes.png}{{9}{10}{Both nodes are \texttt {Ready} (Figure 4 of the lab guide)}{figure.caption.14}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {10}{\ignorespaces All system pods are running (Figure 3 of the lab guide).}}{10}{figure.caption.15}\protected@file@percent }
+\newlabel{fig:pods-all.png}{{10}{10}{All system pods are running (Figure 3 of the lab guide)}{figure.caption.15}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {5}Testing the Cluster with Nginx}{10}{section.5}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {11}{\ignorespaces The \texttt  {web-app} service of type \texttt  {NodePort} (\texttt  {80:32252/TCP}).}}{11}{figure.caption.16}\protected@file@percent }
+\newlabel{fig:nginx-svc.png}{{11}{11}{The \texttt {web-app} service of type \texttt {NodePort} (\texttt {80:32252/TCP})}{figure.caption.16}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {12}{\ignorespaces The two Nginx replicas run on different nodes.}}{11}{figure.caption.17}\protected@file@percent }
+\newlabel{fig:nginx-pods.png}{{12}{11}{The two Nginx replicas run on different nodes}{figure.caption.17}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {13}{\ignorespaces The Nginx welcome page opened through the NodePort.}}{11}{figure.caption.18}\protected@file@percent }
+\newlabel{fig:nginx-browser.png}{{13}{11}{The Nginx welcome page opened through the NodePort}{figure.caption.18}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {6}Apache Kafka on Kubernetes}{11}{section.6}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.1}Concepts}{11}{subsection.6.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.2}Storage}{12}{subsection.6.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.3}Kafka manifest}{12}{subsection.6.3}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {14}{\ignorespaces The two Kafka brokers are running, one on each node (Figure 10 of the lab guide).}}{12}{figure.caption.19}\protected@file@percent }
+\newlabel{fig:kafka-pods.png}{{14}{12}{The two Kafka brokers are running, one on each node (Figure 10 of the lab guide)}{figure.caption.19}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.4}Creating a topic}{13}{subsection.6.4}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {15}{\ignorespaces Topic \texttt  {lab-1-p} with two partitions, led by brokers 0 and 1 (replication factor 1, the default).}}{13}{figure.caption.20}\protected@file@percent }
+\newlabel{fig:topic-lab-1-p.png}{{15}{13}{Topic \texttt {lab-1-p} with two partitions, led by brokers 0 and 1 (replication factor 1, the default)}{figure.caption.20}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.5}Connecting clients from outside the pods}{13}{subsection.6.5}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.6}Producer and consumer}{13}{subsection.6.6}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {16}{\ignorespaces Producer and consumer with two brokers: ten records on topic \texttt  {lab-1}, partition 0, offsets 10--19.}}{14}{figure.caption.21}\protected@file@percent }
+\newlabel{fig:producer-consumer-2.png}{{16}{14}{Producer and consumer with two brokers: ten records on topic \texttt {lab-1}, partition 0, offsets 10--19}{figure.caption.21}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {7}Extension: Scaling Kafka to Three Brokers}{15}{section.7}\protected@file@percent }
+\newlabel{sec:extension}{{7}{15}{Extension: Scaling Kafka to Three Brokers}{section.7}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {7.1}Configuration change}{15}{subsection.7.1}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {17}{\ignorespaces Differences between the original two-broker manifest and the three-broker manifest.}}{15}{figure.caption.22}\protected@file@percent }
+\newlabel{fig:kafka-diff.png}{{17}{15}{Differences between the original two-broker manifest and the three-broker manifest}{figure.caption.22}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {18}{\ignorespaces Kafka resources after scaling: StorageClass, StatefulSet (3/3), headless Service, ConfigMap and three bound PVCs.}}{16}{figure.caption.23}\protected@file@percent }
+\newlabel{fig:kafka-resources.png}{{18}{16}{Kafka resources after scaling: StorageClass, StatefulSet (3/3), headless Service, ConfigMap and three bound PVCs}{figure.caption.23}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {19}{\ignorespaces Three brokers running across the two nodes.}}{16}{figure.caption.24}\protected@file@percent }
+\newlabel{fig:kafka-pods-3.png}{{19}{16}{Three brokers running across the two nodes}{figure.caption.24}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {20}{\ignorespaces The KRaft quorum has three voters and no follower lag.}}{16}{figure.caption.25}\protected@file@percent }
+\newlabel{fig:quorum.png}{{20}{16}{The KRaft quorum has three voters and no follower lag}{figure.caption.25}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {7.2}Replicated, partitioned topic}{16}{subsection.7.2}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {21}{\ignorespaces Topic \texttt  {lab-1-ex}: three partitions, three replicas, all replicas in sync.}}{17}{figure.caption.26}\protected@file@percent }
+\newlabel{fig:topic-lab-1-ex.png}{{21}{17}{Topic \texttt {lab-1-ex}: three partitions, three replicas, all replicas in sync}{figure.caption.26}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {22}{\ignorespaces No partition is without a leader: the list of unavailable partitions is empty (0 lines).}}{17}{figure.caption.27}\protected@file@percent }
+\newlabel{fig:unavailable.png}{{22}{17}{No partition is without a leader: the list of unavailable partitions is empty (0 lines)}{figure.caption.27}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {7.3}Messaging with three brokers}{17}{subsection.7.3}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {23}{\ignorespaces Producer on the master and consumer on the worker with three brokers (topic \texttt  {lab-1-ex}).}}{18}{figure.caption.28}\protected@file@percent }
+\newlabel{fig:producer-consumer-3.png}{{23}{18}{Producer on the master and consumer on the worker with three brokers (topic \texttt {lab-1-ex})}{figure.caption.28}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {7.4}Consumer group with several consumers}{18}{subsection.7.4}\protected@file@percent }
+\gdef \LT@i {\LT@entry 
+    {1}{141.89174pt}\LT@entry 
+    {1}{152.41893pt}\LT@entry 
+    {1}{146.41893pt}}
+\@writefile{lof}{\contentsline {figure}{\numberline {24}{\ignorespaces Two consumers in the same group: the worker reads partition 2, the master reads partitions 0 and 1.}}{19}{figure.caption.29}\protected@file@percent }
+\newlabel{fig:consumer-group-run.png}{{24}{19}{Two consumers in the same group: the worker reads partition 2, the master reads partitions 0 and 1}{figure.caption.29}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {25}{\ignorespaces Partition assignment and offsets of consumer group \texttt  {test-group} (lag 0 on every partition).}}{19}{figure.caption.30}\protected@file@percent }
+\newlabel{fig:consumer-group.png}{{25}{19}{Partition assignment and offsets of consumer group \texttt {test-group} (lag 0 on every partition)}{figure.caption.30}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {8}Problems Encountered and Solutions}{19}{section.8}\protected@file@percent }
+\@writefile{lot}{\contentsline {table}{\numberline {3}{\ignorespaces Summary of problems and fixes.}}{19}{table.3}\protected@file@percent }
+\newlabel{tab:issues}{{3}{19}{Summary of problems and fixes}{table.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {8.1}Leftovers from a previous cluster}{20}{subsection.8.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {8.2}Consumers stuck: a broken pod network}{21}{subsection.8.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {8.3}A corrupted \texttt  {/etc/hosts} entry}{21}{subsection.8.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {8.4}Changing networks}{22}{subsection.8.4}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {9}Conclusion}{22}{section.9}\protected@file@percent }
+\newlabel{LastPage}{{9}{22}{Conclusion}{page.22}{}}
+\gdef\lastpage@lastpage{22}
+\gdef\lastpage@lastpageHy{22}
+\gdef \@abspage@last{23}
