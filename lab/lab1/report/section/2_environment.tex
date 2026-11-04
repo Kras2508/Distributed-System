@@ -1,0 +1,80 @@
+\section{Environment and Topology}
+
+\subsection{Cluster topology}
+Figure~\ref{fig:topology} shows the deployed system. The control plane (API server, etcd, scheduler, controller manager) runs on \texttt{fedora}; both nodes run \texttt{kubelet}, \texttt{kube-proxy}, \texttt{containerd} and a Calico agent, so pods on the two machines share one flat pod network.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  node/.style={draw, rounded corners, thick, minimum width=6.2cm, minimum height=4.3cm, align=center},
+  comp/.style={draw, fill=AliceBlue, rounded corners, minimum width=2.6cm, minimum height=0.6cm, font=\footnotesize},
+  pod/.style={draw, fill=Honeydew, rounded corners, minimum width=1.6cm, minimum height=0.55cm, font=\footnotesize}]
+  \node[node] (m) at (0,0) {};
+  \node[anchor=north, font=\bfseries\small] at (m.north) {fedora (master) -- Fedora 44};
+  \node[comp] at (-1.5,1.25) {kube-apiserver};
+  \node[comp] at (1.5,1.25) {etcd};
+  \node[comp] at (-1.5,0.45) {scheduler};
+  \node[comp] at (1.5,0.45) {controller-mgr};
+  \node[comp] at (-1.5,-0.35) {kubelet};
+  \node[comp] at (1.5,-0.35) {calico-node};
+  \node[pod] at (-2.0,-1.35) {kafka-1};
+  \node[pod] at (0,-1.35) {kafka-2};
+  \node[pod] at (2.0,-1.35) {nginx};
+
+  \node[node] (w) at (7.4,0) {};
+  \node[anchor=north, font=\bfseries\small] at (w.north) {worker -- Ubuntu 24.04 (VirtualBox)};
+  \node[comp] at (5.9,0.85) {kubelet};
+  \node[comp] at (8.9,0.85) {kube-proxy};
+  \node[comp] at (5.9,0.05) {containerd};
+  \node[comp] at (8.9,0.05) {calico-node};
+  \node[pod] at (6.4,-1.35) {kafka-0};
+  \node[pod] at (8.4,-1.35) {nginx};
+
+  \draw[<->, very thick, DarkBlue] (m.east) -- node[above, font=\footnotesize]{LAN (bridged)} node[below, font=\footnotesize]{Calico IP-in-IP} (w.west);
+\end{tikzpicture}
+\caption{Topology of the two-node cluster (pod placement as observed in the final three-broker run).}
+\label{fig:topology}
+\end{figure}
+
+\subsection{Software versions}
+\begin{table}[H]
+\centering
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Component} & \textbf{Master (\texttt{fedora})} & \textbf{Worker (\texttt{worker})} \\
+\midrule
+Operating system & Fedora Linux 44 (Workstation) & Ubuntu 24.04.3 LTS \\
+Kernel & 7.2.13-200.fc44.x86\_64 & 7.0.0-38-generic \\
+Virtualisation & bare metal & VirtualBox VM, bridged adapter \\
+Container runtime & containerd 2.4.2 & containerd 2.4.2 \\
+Kubernetes (kubeadm, kubelet, kubectl) & v1.34.13 & v1.34.13 \\
+CNI & \multicolumn{2}{l}{Calico v3.26.3 (IP-in-IP encapsulation)} \\
+Storage & \multicolumn{2}{l}{Rancher local-path-provisioner (\texttt{local-path} StorageClass)} \\
+Kafka & \multicolumn{2}{l}{\texttt{apache/kafka:latest}, KRaft mode (broker + controller per pod)} \\
+Python client & Python 3.10, \texttt{confluent-kafka} 2.16.1 & Python 3 venv, \texttt{confluent-kafka} \\
+\bottomrule
+\end{tabular}
+\caption{Software used on each node.}
+\label{tab:versions}
+\end{table}
+
+\subsection{Networking}
+Both machines must be on the same layer-2 network so that the API server (port 6443), kubelet and the Calico tunnels can reach each other. The worker VM uses a VirtualBox \emph{Bridged Adapter} attached to the host's physical network card. With the default NAT adapter the VM sits behind a private virtual network and the master cannot reach it.
+
+The node addresses used for the final cluster are listed in Table~\ref{tab:hosts}. Both nodes resolve each other through \texttt{/etc/hosts}, so the cluster is joined with the host name \texttt{fedora} rather than an IP address.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Host name} & \textbf{IP address} & \textbf{Role} \\
+\midrule
+\texttt{fedora} & 10.44.39.188 & control plane + workloads \\
+\texttt{worker} & 10.44.39.155 & worker \\
+\bottomrule
+\end{tabular}
+\caption{Node addresses in \texttt{/etc/hosts} on both machines.}
+\label{tab:hosts}
+\end{table}
+
+\shot{hosts-ping.png}{Host names resolved through \texttt{/etc/hosts} and reachability between the two nodes.}{cat /etc/hosts; ping -c 2 worker (on fedora) and ping -c 2 fedora (on worker)}

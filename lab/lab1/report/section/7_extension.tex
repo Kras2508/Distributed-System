@@ -1,0 +1,52 @@
+\section{Extension: Scaling Kafka to Three Brokers}\label{sec:extension}
+
+\subsection{Configuration change}
+Kafka scales horizontally by adding brokers. Because this deployment uses a \emph{static} KRaft quorum, raising the number of replicas is not enough: every broker must also know the new voter. A copy of the provided manifest, \texttt{kafka-3.yaml}, differs in exactly three lines (Figure~\ref{fig:kafka-diff.png}): \texttt{replicas: 3}, and \texttt{kafka-2} added to \texttt{controller.quorum.bootstrap.servers} and \texttt{controller.quorum.voters}.
+
+\shot{kafka-diff.png}{Differences between the original two-broker manifest and the three-broker manifest.}{diff kafka.yaml kafka-3.yaml}
+
+The existing brokers read \texttt{base.properties} only at start-up, so they were restarted after the new configuration was applied:
+\begin{lstlisting}[style=term]
+kubectl apply -f kafka-3.yaml
+kubectl rollout restart statefulset kafka -n kafka
+kubectl rollout status statefulset kafka -n kafka
+./kafka-sync.sh 3            # refresh /etc/hosts on both nodes (pod IPs changed)
+\end{lstlisting}
+Each broker keeps its own PVC, so existing topics and data survive the rolling restart. Figure~\ref{fig:kafka-resources.png} shows the StatefulSet at \texttt{3/3} with three bound 10\,Gi volumes, and Figure~\ref{fig:kafka-pods-3.png} shows where the brokers run: \texttt{kafka-0} on the worker, \texttt{kafka-1} and \texttt{kafka-2} on the master.
+
+\shot{kafka-resources.png}{Kafka resources after scaling: StorageClass, StatefulSet (3/3), headless Service, ConfigMap and three bound PVCs.}{kubectl get storageclass; kubectl get statefulset,svc,configmap,pvc -n kafka}
+\shot{kafka-pods-3.png}{Three brokers running across the two nodes.}{kubectl get pods -n kafka -o wide}
+
+The metadata quorum (Figure~\ref{fig:quorum.png}) lists the three voters 0, 1 and 2, with broker 2 as the current leader. \texttt{MaxFollowerLag} is 0, so both followers are fully caught up.
+
+\shot{quorum.png}{The KRaft quorum has three voters and no follower lag.}{kafka-metadata-quorum.sh --bootstrap-server localhost:9092 describe --status}
+
+\subsection{Replicated, partitioned topic}
+A topic with three partitions and a replication factor of three was created:
+\begin{lstlisting}[style=term]
+kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --create \
+  --bootstrap-server localhost:9092 --topic lab-1-ex --partitions 3 --replication-factor 3
+\end{lstlisting}
+Every partition is stored on all three brokers, and all three replicas are in the in-sync replica set (\texttt{Isr: 0,1,2}). With \texttt{min.insync.replicas=1} the topic stays available if any single broker fails: a follower from the ISR is promoted to leader. Right after creation the leaders were spread over brokers 1, 2 and 0. In Figure~\ref{fig:topic-lab-1-ex.png}, taken later, partition 2 is led by broker 1 even though its preferred replica is broker 0. When a leader becomes unavailable, leadership moves to another in-sync replica. Here broker 0, which runs on the worker, was out of reach for a while when the master was temporarily attached to a different network. Leadership does not move back by itself until a preferred-leader election runs.
+
+\shot{topic-lab-1-ex.png}{Topic \texttt{lab-1-ex}: three partitions, three replicas, all replicas in sync.}{kafka-topics.sh --describe --bootstrap-server localhost:9092 --topic lab-1-ex}
+\shot{unavailable.png}{No partition is without a leader: the list of unavailable partitions is empty (0 lines).}{kafka-topics.sh --describe --unavailable-partitions | wc -l}
+
+\subsection{Messaging with three brokers}
+The clients were pointed at all three brokers through the environment. The producer ran on the master and the consumer on the worker:
+\begin{lstlisting}[style=term]
+export BOOTSTRAP=kafka-0:9092,kafka-1:9092,kafka-2:9092 TOPIC=lab-1-ex
+python producer.py                                   # master
+BOOTSTRAP=kafka-0:9092,kafka-1:9092,kafka-2:9092 TOPIC=lab-1-ex python consumer.py   # worker
+\end{lstlisting}
+All ten records reached the consumer on the other machine (Figure~\ref{fig:producer-consumer-3.png}). They all went to partition 0. The records have no key, and \texttt{librdkafka} uses a \emph{sticky} partitioner for unkeyed records: it fills one batch for one partition before switching, and ten small records sent in a burst fit in a single batch. Partitions are therefore spread per batch, not per record. Records with a key are always hashed to the same partition.
+
+\shot{producer-consumer-3.png}{Producer on the master and consumer on the worker with three brokers (topic \texttt{lab-1-ex}).}{python producer.py (master); python consumer.py (worker)}
+
+\subsection{Consumer group with several consumers}
+To reproduce Figure 9 of the lab guide, two consumers with the same \texttt{group.id} (\texttt{test-group}) were started, one on the worker and one on the master. After both had joined the group, the producer was run three times (30 records). Because of the sticky partitioner the three runs landed in different partitions (12 records in partition 0, 15 in partition 1 and 3 in partition 2), so every partition received data.
+
+Kafka assigned partitions 0 and 1 to the consumer on the master and partition 2 to the consumer on the worker (Figure~\ref{fig:consumer-group.png}). Each consumer printed only the records of its own partitions: 27 on the master and 3 on the worker, 30 in total. Every record was consumed exactly once, and the lag of every partition is 0 (Figure~\ref{fig:consumer-group-run.png}). The \texttt{HOST} of the master's consumer appears as \texttt{192.168.124.192}, the address of the master's Calico tunnel interface, because traffic from the master to the pod network leaves through that interface.
+
+\shot{consumer-group-run.png}{Two consumers in the same group: the worker reads partition 2, the master reads partitions 0 and 1.}{python consumer.py on worker and on master, then python producer.py three times}
+\shot{consumer-group.png}{Partition assignment and offsets of consumer group \texttt{test-group} (lag 0 on every partition).}{kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group test-group}

@@ -1,0 +1,14 @@
+\section{Testing the Cluster with Nginx}
+A simple web application was deployed to check scheduling across nodes and service exposure:
+\begin{lstlisting}[style=term]
+kubectl create deployment web-app --image nginx --replicas 2
+kubectl expose deployment web-app --type NodePort --port 80
+kubectl get svc web-app
+kubectl get pods -o wide
+\end{lstlisting}
+
+With two replicas and the master untainted, the scheduler placed one Nginx pod on each node. The \texttt{NodePort} service maps a port in the range 30000--32767 on every node to port 80 of the pods, so the page can be opened at \texttt{http://<node-IP>:<NodePort>} from any machine on the LAN, whichever node the request reaches. In our run the service received NodePort 32252 (Figure~\ref{fig:nginx-svc.png}) and one replica ran on each node (Figure~\ref{fig:nginx-pods.png}).
+
+\shot{nginx-svc.png}{The \texttt{web-app} service of type \texttt{NodePort} (\texttt{80:32252/TCP}).}{kubectl get svc web-app}
+\shot{nginx-pods.png}{The two Nginx replicas run on different nodes.}{kubectl get pods -o wide}
+\shot[0.8]{nginx-browser.png}{The Nginx welcome page opened through the NodePort.}{open http://<IP\_MASTER>:<NodePort> in a browser}

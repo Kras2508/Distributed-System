@@ -1,0 +1,33 @@
+\section{Configuration Files and Scripts}
+The files below are included directly from the \texttt{Kafka/} folder of the repository.
+
+\subsection{Kafka manifest, two brokers (\texttt{kafka.yaml})}\label{app:kafka}
+\lstinputlisting[style=term, numbers=left]{../Kafka/kafka.yaml}
+The three-broker manifest \texttt{kafka-3.yaml} is identical except for the three lines shown in Figure~\ref{fig:kafka-diff.png}.
+
+\subsection{Python clients}\label{app:clients}
+\lstinputlisting[caption={producer.py}]{../Kafka/producer.py}
+\lstinputlisting[caption={consumer.py}]{../Kafka/consumer.py}
+
+\subsection{Synchronising \texttt{/etc/hosts} (\texttt{kafka-sync.sh})}\label{app:sync}
+\lstinputlisting[language=bash]{../Kafka/kafka-sync.sh}
+
+\subsection{Resetting a node}\label{app:reset}
+Used on both nodes whenever the cluster had to be rebuilt (for example after an IP change), followed by a reboot and a new \texttt{kubeadm init} / \texttt{kubeadm join}:
+\begin{lstlisting}[style=term]
+sudo kubeadm reset -f
+sudo rm -rf /etc/kubernetes
+sudo rm -rf /var/lib/etcd
+sudo rm -rf /var/lib/kubelet/*
+sudo rm -rf /etc/cni/net.d
+sudo rm -rf $HOME/.kube
+sudo reboot
+\end{lstlisting}
+
+\subsection{Removing Kafka completely}
+\begin{lstlisting}[style=term]
+kubectl delete configmap kafka-config -n kafka
+kubectl delete service kafka-service -n kafka
+kubectl delete statefulset kafka -n kafka
+kubectl delete pvc -l app=kafka -n kafka
+\end{lstlisting}

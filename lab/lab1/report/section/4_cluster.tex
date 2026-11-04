@@ -1,0 +1,38 @@
+\section{Kubernetes Cluster}
+
+\subsection{Container runtime and Kubernetes packages}
+The containerd and Kubernetes (v1.34) package repositories were added on both nodes: the Docker \texttt{apt} repository and \texttt{pkgs.k8s.io} \texttt{deb} repository on Ubuntu, and the Docker \texttt{dnf} repository and \texttt{pkgs.k8s.io} \texttt{rpm} repository on Fedora. Then \texttt{containerd.io}, \texttt{kubelet}, \texttt{kubeadm} and \texttt{kubectl} were installed and enabled, and each node was rebooted.
+
+The default containerd configuration was generated with \texttt{containerd config default} and two values were changed so that the kubelet and containerd agree on the cgroup driver and the sandbox (pause) image:
+\begin{itemize}
+  \item \texttt{SystemdCgroup = true} (the default is \texttt{false}).
+  \item The sandbox image set to \texttt{registry.k8s.io/pause}. In containerd 2.x the key is named \texttt{sandbox} instead of \texttt{sandbox\_image} as written in the lab guide; on our nodes it is \texttt{registry.k8s.io/pause:3.10.2}.
+\end{itemize}
+
+\shot{master-containerd.png}{Master: containerd configuration, services and tool versions.}{grep -nE "SystemdCgroup|sandbox =" /etc/containerd/config.toml; kubeadm version -o short}
+\shot{worker-containerd.png}{Worker: containerd configuration, services and tool versions.}{grep -nE "SystemdCgroup|sandbox" /etc/containerd/config.toml; systemctl is-active containerd kubelet; kubeadm version -o short}
+
+\subsection{Initialising the control plane}
+On the master the control plane was initialised with the host name as endpoint, the admin kubeconfig was copied for the regular user, and the control-plane taint was removed so that the master can also run workloads (acceptable for a lab, not for production):
+\begin{lstlisting}[style=term]
+sudo kubeadm init --control-plane-endpoint=fedora
+mkdir -p $HOME/.kube
+sudo cp -i /etc/kubernetes/admin.conf $HOME/.kube/config
+sudo chown $(id -u):$(id -g) $HOME/.kube/config
+kubectl taint nodes fedora node-role.kubernetes.io/control-plane:NoSchedule-
+kubectl apply -f https://raw.githubusercontent.com/projectcalico/calico/v3.26.3/manifests/calico.yaml
+\end{lstlisting}
+
+\subsection{Joining the worker}
+The worker joined with the command printed by \texttt{kubeadm init}. A fresh command can be generated at any time with \texttt{kubeadm token create --print-join-command}.
+\begin{lstlisting}[style=term]
+sudo kubeadm join fedora:6443 --token <TOKEN> \
+     --discovery-token-ca-cert-hash sha256:<HASH>
+kubectl label node worker node-role.kubernetes.io/worker=worker   # on the master, optional
+\end{lstlisting}
+
+\subsection{Verification}
+The cluster is ready when both nodes report \texttt{Ready} and every system pod (Calico, CoreDNS, etcd, API server, scheduler, controller manager, kube-proxy) is \texttt{Running}.
+
+\shot{nodes.png}{Both nodes are \texttt{Ready} (Figure 4 of the lab guide).}{kubectl get nodes}
+\shot{pods-all.png}{All system pods are running (Figure 3 of the lab guide).}{kubectl get pods -A}

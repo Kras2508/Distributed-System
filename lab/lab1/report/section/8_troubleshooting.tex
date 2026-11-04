@@ -1,0 +1,74 @@
+\section{Problems Encountered and Solutions}
+Most of the lab time went into the problems in this section. They also show how the parts of the system depend on each other. Table~\ref{tab:issues} summarises them; the most instructive cases are detailed below.
+
+\begin{longtable}{@{}p{0.30\textwidth}p{0.31\textwidth}p{0.31\textwidth}@{}}
+\caption{Summary of problems and fixes.}\label{tab:issues}\\
+\toprule
+\textbf{Symptom} & \textbf{Cause} & \textbf{Fix} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Symptom} & \textbf{Cause} & \textbf{Fix} \\
+\midrule
+\endhead
+Master cannot reach the worker VM. & VM network adapter in NAT mode. & Use a Bridged Adapter on the host's active network card. \\
+\texttt{kubeadm init} / \texttt{join}: \emph{Port 10250 is in use}, \emph{file already exists}. & Leftovers from an earlier cluster on the same node. & \texttt{kubeadm reset -f}, remove \texttt{/etc/kubernetes}, \texttt{/var/lib/etcd}, \texttt{/var/lib/kubelet/*}, \texttt{/etc/cni/net.d}, reboot. \\
+\texttt{kubectl} on the worker: \emph{connection to localhost:8080 refused}. & Only the master has an admin kubeconfig. & Run \texttt{kubectl} on the master only. \\
+Saving \texttt{/etc/hosts}: \emph{Permission denied}. & Editor started without \texttt{sudo}. & \texttt{sudo nano /etc/hosts}. \\
+Clients: \emph{Failed to connect to broker ... Invalid argument} or \emph{Failed to resolve}. & Wrong, stale or missing pod IPs in \texttt{/etc/hosts}. & Refresh the entries after every pod restart (\texttt{kafka-sync.sh}). \\
+Producer works but no consumer receives anything; \texttt{kafka-consumer-groups.sh} hangs. & Pod network between the nodes broken after the worker's IP changed; broker 1 could not join the cluster. & Restart \texttt{calico-node}, then the affected broker; keep node IPs fixed. \\
+Cluster unreachable after moving to another network. & The control plane is bound to the IP used at \texttt{kubeadm init}. & Reset both nodes and initialise again on fixed addresses. \\
+After the master returned from another network, \texttt{calico-kube-controllers} was in \texttt{CrashLoopBackOff} (\emph{dial tcp 10.96.0.1:443: i/o timeout}). & The pod kept failing to reach the API service after the network change. & Delete the pod; the recreated pod became \texttt{1/1 Running}. \\
+\bottomrule
+\end{longtable}
+
+\subsection{Leftovers from a previous cluster}
+The first \texttt{kubeadm init} on the master failed its pre-flight checks because a control plane from an earlier attempt was still running:
+\begin{lstlisting}[style=term]
+[preflight] Some fatal errors occurred:
+  [ERROR Port-10259]: Port 10259 is in use
+  [ERROR Port-10257]: Port 10257 is in use
+  [ERROR FileAvailable--etc-kubernetes-manifests-kube-apiserver.yaml]: /etc/kubernetes/manifests/kube-apiserver.yaml already exists
+  [ERROR Port-10250]: Port 10250 is in use
+  [ERROR DirAvailable--var-lib-etcd]: /var/lib/etcd is not empty
+\end{lstlisting}
+The worker had the same problem when joining (\texttt{/etc/kubernetes/kubelet.conf already exists}, \texttt{Port 10250 is in use}). Both nodes were cleaned with the reset procedure from the lab guide (Appendix~\ref{app:reset}). Ignoring the errors with \texttt{--ignore-preflight-errors} would have produced an inconsistent cluster.
+
+\subsection{Consumers stuck: a broken pod network}
+After the scale-out, the producer could still write, but no consumer received anything, and even the built-in \texttt{kafka-console-consumer.sh} returned \emph{0 messages}. Reading a partition directly (\texttt{--partition 0 --offset earliest}, which needs no consumer group) did return the data, so the records were stored and the problem was in group coordination. The internal topic \texttt{\_\_consumer\_offsets} had a replication factor of 1, and every partition hosted on broker 1 had no leader:
+\begin{lstlisting}[style=term]
+Topic: __consumer_offsets  PartitionCount: 50  ReplicationFactor: 1
+  Topic: __consumer_offsets  Partition: 0  Leader: 0     Replicas: 0  Isr: 0
+  Topic: __consumer_offsets  Partition: 1  Leader: none  Replicas: 1  Isr:     Elr: 1
+  Topic: __consumer_offsets  Partition: 2  Leader: none  Replicas: 1  Isr:     Elr: 1
+  ...
+\end{lstlisting}
+The pod \texttt{kafka-1} reported \texttt{1/1 Running}, but its log showed that it could not resolve the other brokers:
+\begin{lstlisting}[style=term]
+WARN [NodeToControllerChannelManager id=1 name=heartbeat] Error connecting to node
+  kafka-2.kafka-service.kafka.svc.cluster.local:9093 (id: 2 rack: null isFenced: false)
+java.net.UnknownHostException: kafka-2.kafka-service.kafka.svc.cluster.local
+WARN [RaftManager id=1] Error connecting to node kafka-0.kafka-service.kafka.svc.cluster.local:9093
+java.net.UnknownHostException: kafka-0.kafka-service.kafka.svc.cluster.local
+\end{lstlisting}
+\texttt{kafka-1} was the only broker on the worker; the other two (and CoreDNS) ran on the master. So the pod network between the nodes was broken. Both Calico agents were not ready, and the agent on the worker still used the address the worker had \emph{before} DHCP gave it a new one:
+\begin{lstlisting}[style=term]
+NAME     STATUS   ROLES           INTERNAL-IP
+fedora   Ready    control-plane   192.168.110.185
+worker   Ready    worker          192.168.110.159      <- current address
+
+calico-node-7m8qf   0/1   Running   192.168.110.185   fedora
+calico-node-rt44c   0/1   Running   192.168.110.156   worker   <- old address
+\end{lstlisting}
+Deleting the \texttt{calico-node} pods made them start again with the correct address. After that, DNS lookups from a pod on the worker reached CoreDNS (\texttt{Server: 10.96.0.10}), \texttt{kafka-1} was restarted, the \texttt{\_\_consumer\_offsets} partitions regained leaders and the consumers worked again. The lesson is that \textbf{node IP addresses must stay fixed}, as the lab guide warns. The worker's address changed three times during the lab, and each time it silently broke cross-node pod traffic. Pods kept reporting \texttt{Running}, so only the logs showed the problem.
+
+\subsection{A corrupted \texttt{/etc/hosts} entry}
+An early version of our \texttt{kafka-sync.sh} stored the host lines in a variable called \texttt{LINES}. Bash reserves this variable for the terminal height and overwrites it, so the script wrote the number \texttt{49} into \texttt{/etc/hosts} without a trailing newline. The next entry was glued to it:
+\begin{lstlisting}[style=term]
+10.44.39.155 worker
+494949192.168.171.68 kafka-0 kafka-0.kafka-service.kafka.svc.cluster.local
+\end{lstlisting}
+\texttt{kafka-0} therefore did not resolve. Partitions led by brokers 1 and 2 still accepted records, but partition 0 and the group coordinator on \texttt{kafka-0} were unreachable. The variable was renamed, and the script now removes number-only lines and makes sure the file ends with a newline before appending.
+
+\subsection{Changing networks}
+When the machines later moved to another network (\texttt{10.44.39.0/24}), the existing cluster could not be repaired: \texttt{kubeadm init} writes the control-plane address into the API server and etcd configuration. Both nodes were reset, \texttt{/etc/hosts} was updated, and the cluster and Kafka were rebuilt with the same procedure on fixed addresses.

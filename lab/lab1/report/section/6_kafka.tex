@@ -1,0 +1,64 @@
+\section{Apache Kafka on Kubernetes}
+
+\subsection{Concepts}
+Kafka is a distributed publish--subscribe event streaming platform. Records are written to \emph{topics}; each topic is split into \emph{partitions}, which are the unit of parallelism and replication. A producer chooses a partition for each record, while consumers read as members of a \emph{consumer group}: Kafka assigns every partition of a topic to exactly one consumer in a group. With a single consumer in the group, that consumer reads all partitions; with several consumers, the partitions are divided between them, which raises throughput (Figures 8 and 9 of the lab guide).
+
+The deployed Kafka runs in \textbf{KRaft} mode: there is no ZooKeeper, and every pod acts as both \emph{broker} and \emph{controller}. The controllers form a Raft quorum (\texttt{controller.quorum.voters}) that stores the cluster metadata.
+
+\subsection{Storage}
+Each broker needs persistent storage for its log. The Rancher \emph{local-path-provisioner} was installed. It provides the \texttt{local-path} StorageClass, which creates a directory on the node's local disk whenever a PersistentVolumeClaim is made:
+\begin{lstlisting}[style=term]
+kubectl apply -f https://raw.githubusercontent.com/rancher/local-path-provisioner/master/deploy/local-path-storage.yaml
+kubectl create namespace kafka
+\end{lstlisting}
+
+\subsection{Kafka manifest}
+The provided manifest \texttt{kafka.yaml} (Appendix~\ref{app:kafka}) contains three objects:
+\begin{itemize}
+  \item a \textbf{ConfigMap} \texttt{kafka-config} holding the shared \texttt{base.properties} (roles, listeners, log directory, quorum voters);
+  \item a headless \textbf{Service} \texttt{kafka-service} (\texttt{clusterIP: None}), which gives every pod a stable DNS name such as \texttt{kafka-0.kafka-service.kafka.svc.cluster.local}. Pod IPs change whenever a pod is recreated, but these names do not;
+  \item a \textbf{StatefulSet} \texttt{kafka} with two replicas. Pods get stable names (\texttt{kafka-0}, \texttt{kafka-1}) and each one gets its own 10\,Gi PersistentVolumeClaim from \texttt{volumeClaimTemplates}. At start-up each pod derives \texttt{node.id} from its name, appends its \texttt{advertised.listeners}, formats its storage with a fixed cluster ID and starts the server.
+\end{itemize}
+
+\begin{lstlisting}[style=term]
+kubectl apply -f kafka.yaml
+kubectl get pods -n kafka -o wide -w
+kubectl get pvc -n kafka
+\end{lstlisting}
+
+\shot{kafka-pods.png}{The two Kafka brokers are running, one on each node (Figure 10 of the lab guide).}{kubectl get pods -n kafka -o wide}
+
+\subsection{Creating a topic}
+Topics are created from inside a broker pod. A topic created without options has a single partition, so every record goes to partition 0. To show how data is distributed, the topic used in the demonstration has two partitions:
+\begin{lstlisting}[style=term]
+kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh \
+  --create --bootstrap-server localhost:9092 --topic lab-1-p --partitions 2
+kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh \
+  --describe --bootstrap-server localhost:9092 --topic lab-1-p
+\end{lstlisting}
+
+\shot{topic-lab-1-p.png}{Topic \texttt{lab-1-p} with two partitions, led by brokers 0 and 1 (replication factor 1, the default).}{kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --describe --bootstrap-server localhost:9092 --topic lab-1-p}
+
+\subsection{Connecting clients from outside the pods}
+The brokers advertise their in-cluster DNS names. A client outside the pods first contacts a bootstrap server, receives these names in the metadata, and then connects to each broker by name, so it must be able to resolve them. Each pod IP was mapped to its name in \texttt{/etc/hosts} on every machine that runs a client:
+\begin{lstlisting}[style=term]
+<POD_KAFKA_0_IP> kafka-0 kafka-0.kafka-service.kafka.svc.cluster.local
+<POD_KAFKA_1_IP> kafka-1 kafka-1.kafka-service.kafka.svc.cluster.local
+\end{lstlisting}
+Pod IPs change every time a pod is recreated, and the entries are needed on both nodes because the consumer runs on the worker. We therefore wrote a small script, \texttt{kafka-sync.sh} (Appendix~\ref{app:sync}), which runs on the master, reads the current pod IPs with \texttt{kubectl}, and rewrites the Kafka entries in \texttt{/etc/hosts} on the master and, over SSH, on the worker.
+
+\subsection{Producer and consumer}
+The Python clients follow the lab guide. The only change is that the bootstrap servers and the topic are read from the environment variables \texttt{BOOTSTRAP} and \texttt{TOPIC} (default: two brokers and topic \texttt{lab-1}), so the same files work for the two- and three-broker clusters (Appendix~\ref{app:clients}). The consumer uses \texttt{group.id = test-group} and \texttt{auto.offset.reset = earliest}. The clients run in a Python 3.10 virtual environment with \texttt{confluent-kafka}.
+
+The two-broker cluster was first tested with both clients on the master and the default single-partition topic \texttt{lab-1} (Figure~\ref{fig:producer-consumer-2.png}). The ten records all went to partition 0 and were read back in order. They have offsets 10--19 because this was the second run on the topic, and the group had already committed offsets 0--9.
+
+\shot{producer-consumer-2.png}{Producer and consumer with two brokers: ten records on topic \texttt{lab-1}, partition 0, offsets 10--19.}{python consumer.py; python producer.py}
+
+The client can run on any machine that resolves the broker names: in Section~\ref{sec:extension} the consumer runs on the worker while the producer runs on the master, so every record crosses the network between the two machines:
+\begin{lstlisting}[style=term]
+# worker (started from the master over SSH)
+ssh -t qbao@worker 'source ~/dissys/bin/activate && TOPIC=lab-1-p python ~/consumer.py'
+# master
+export TOPIC=lab-1-p
+python producer.py
+\end{lstlisting}

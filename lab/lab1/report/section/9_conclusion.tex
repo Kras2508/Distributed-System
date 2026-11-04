@@ -1,0 +1,10 @@
+\section{Conclusion}
+The group built a two-node Kubernetes v1.34 cluster on two different operating systems: a Fedora 44 master and an Ubuntu 24.04 worker in a VirtualBox VM. The cluster uses containerd and Calico, and the deployment was validated with an Nginx \texttt{NodePort} service whose replicas run on both nodes. Apache Kafka was deployed in KRaft mode with a StatefulSet, a headless Service and \texttt{local-path} persistent volumes. A Python producer on the master and a consumer on the worker exchanged messages across the two machines. As an extension, Kafka was scaled from two to three brokers, and a three-partition, three-replica topic showed how Kafka spreads partition leadership, keeps replicas in sync and divides partitions within a consumer group.
+
+The main lessons from the lab are:
+\begin{itemize}
+  \item \textbf{Stable identities matter.} Kafka relies on stable pod names (StatefulSet + headless Service), and Kubernetes relies on stable node addresses. A changed node IP broke cross-node pod traffic without any pod leaving the \texttt{Running} state.
+  \item \textbf{\texttt{Running} does not mean healthy.} Logs, \texttt{--unavailable-partitions} and the quorum status found faults that \texttt{kubectl get pods} did not show.
+  \item \textbf{Clients outside the cluster depend on name resolution.} Brokers advertise in-cluster DNS names, so external clients need correct, current mappings. We automated this with a script instead of editing files by hand.
+  \item \textbf{Replication factor decides fault tolerance.} The internal \texttt{\_\_consumer\_offsets} topic had a single replica, so losing one broker stopped every consumer group, while the user topic with three replicas kept working.
+\end{itemize}

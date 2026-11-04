@@ -1,0 +1,40 @@
+\documentclass[12pt]{article}
+\input{section/packages}
+\lhead{\includegraphics[scale = 0.05]{logo_alt.png} HCMUT}
+\rhead{Distributed System -- Lab 1}
+\cfoot{}
+\rfoot{page \thepage\ of \pageref{LastPage}}
+\fancypagestyle{firstpagestyle}
+
+\begin{document}
+\selectlanguage{vietnamese}
+\pagenumbering{gobble}
+\hypersetup{pageanchor=false}
+\input{section/0_title}
+
+\newpage
+\hypersetup{pageanchor=true}
+\pagenumbering{arabic}
+\renewcommand{\contentsname}{Table of Contents}
+\renewcommand{\listfigurename}{List of Figures}
+\renewcommand{\listtablename}{List of Tables}
+\tableofcontents
+\listoffigures
+\listoftables
+
+\newpage
+\input{section/1_intro}
+\input{section/2_environment}
+\input{section/3_system_config}
+\input{section/4_cluster}
+\input{section/5_nginx}
+\input{section/6_kafka}
+\input{section/7_extension}
+\input{section/8_troubleshooting}
+\input{section/9_conclusion}
+
+\newpage
+\appendix
+\input{section/10_appendix}
+
+\end{document}

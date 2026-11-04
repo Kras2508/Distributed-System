@@ -1,0 +1,22 @@
+\section{Introduction}
+
+\subsection{Objectives}
+This lab builds a small distributed platform from scratch and verifies that it works end to end. The work has two parts:
+\begin{enumerate}[label=\arabic*.]
+  \item \textbf{Kubernetes.} Set up a two-node Kubernetes cluster (one control-plane node that also runs workloads, and one worker node), install a Container Network Interface (Calico), and validate the cluster by deploying an Nginx web application exposed through a \texttt{NodePort} service.
+  \item \textbf{Apache Kafka.} Deploy Apache Kafka in KRaft mode on the cluster using a \texttt{StatefulSet}, a headless \texttt{Service}, a \texttt{ConfigMap} and dynamically provisioned storage, then verify end-to-end messaging with a Python producer and consumer running outside the pods.
+\end{enumerate}
+
+As an extension, the Kafka cluster was scaled horizontally from two to three brokers, and a topic with three partitions and a replication factor of three was used to show how Kafka spreads data and how a consumer group splits partitions between consumers.
+
+\subsection{Scope and deviations from the lab guide}
+The lab guide targets Ubuntu Server 24.04 on every node. Our group used two different operating systems, so several steps had to be adapted:
+\begin{itemize}
+  \item The \textbf{master} runs \textbf{Fedora Linux 44}. Package installation uses \texttt{dnf}, swap is provided by ZRAM instead of a swap file, SELinux is enabled by default, and the firewall is \texttt{firewalld}.
+  \item The \textbf{worker} runs \textbf{Ubuntu Server 24.04} inside a VirtualBox virtual machine, so the VM network adapter had to be switched to bridged mode.
+  \item SELinux was set to \texttt{permissive} rather than \texttt{disabled}: Kubernetes runs correctly in permissive mode, and it can be switched back to enforcing without a reboot after the lab.
+  \item The provided Kafka manifest was kept unchanged. The three-broker extension uses a separate copy (\texttt{kafka-3.yaml}).
+\end{itemize}
+
+\subsection{Deliverables}
+The deliverables are this written report and a demonstration video. All configuration files and scripts used in the lab are listed in the appendix.

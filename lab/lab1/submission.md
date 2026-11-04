@@ -51,14 +51,14 @@ kubectl get nodes -o wide                         # 2 node Ready, đúng IP cố
 kubectl get pods -A | grep -v Running             # chỉ in dòng tiêu đề = mọi pod Running (calico-node phải 1/1)
 
 # 2. Kafka 2 broker (bản gốc)
-cd ~/Project/DS/lab/lab1
+cd ~/Project/DS/lab/lab1/Kafka
 kubectl apply -f https://raw.githubusercontent.com/rancher/local-path-provisioner/master/deploy/local-path-storage.yaml
 kubectl create namespace kafka
 kubectl apply -f kafka.yaml
 kubectl get pods -n kafka -o wide -w              # chờ kafka-0, kafka-1 đều 1/1 Running rồi Ctrl+C
 
 # 3. /etc/hosts cho 2 broker, cập nhật cả master và worker bằng một script
-~/Project/DS/lab/lab1/kafka-sync.sh 2
+~/Project/DS/lab/lab1/Kafka/kafka-sync.sh 2
 
 # 4. Python client
 source $HOME/dissys/bin/activate && python -c "import confluent_kafka; print(confluent_kafka.version())"
@@ -82,9 +82,9 @@ ssh -t <USER_WORKER>@worker 'sudo ufw status; sudo systemctl status kubelet --no
 #### Bước B2 – Chuẩn bị worker để chạy consumer (làm một lần)
 Worker chỉ chạy `consumer.py`; mọi cập nhật `/etc/hosts` sau này do `kafka-sync.sh` ở master lo. Trên 🟣 **MASTER**:
 ```bash
-scp ~/Project/DS/lab/lab1/consumer.py <USER_WORKER>@worker:~/
+scp ~/Project/DS/lab/lab1/Kafka/consumer.py <USER_WORKER>@worker:~/
 ssh -t <USER_WORKER>@worker 'sudo apt install -y python3-venv python3-pip && python3 -m venv $HOME/dissys && $HOME/dissys/bin/pip install --upgrade pip confluent_kafka'
-~/Project/DS/lab/lab1/kafka-sync.sh 2
+~/Project/DS/lab/lab1/Kafka/kafka-sync.sh 2
 ssh <USER_WORKER>@worker 'nc -zv kafka-0 9092; nc -zv kafka-1 9092'      # cả hai phải succeeded
 ```
 `kafka-sync.sh` mặc định đăng nhập worker bằng `qbao`; user khác thì chạy `WORKER_USER=<tên> ./kafka-sync.sh 2`.
@@ -94,7 +94,7 @@ ssh <USER_WORKER>@worker 'nc -zv kafka-0 9092; nc -zv kafka-1 9092'      # cả 
 - Mỗi terminal gõ sẵn `clear`. Quay bằng OBS hoặc `Ctrl+Alt+Shift+R`.
 - Ở terminal 🟣 master, mở venv và đặt topic của phần 2 broker (một lần, trước khi quay):
 ```bash
-cd ~/Project/DS/lab/lab1
+cd ~/Project/DS/lab/lab1/Kafka
 source $HOME/dissys/bin/activate
 export TOPIC=lab-1-p
 ```
@@ -106,9 +106,9 @@ export TOPIC=lab-1-p
 Cần khi quay hỏng và muốn quay lại từ đầu; **topic và dữ liệu sẽ mất**:
 ```bash
 kubectl delete configmap kafka-config -n kafka; kubectl delete service kafka-service -n kafka; kubectl delete statefulset kafka -n kafka; kubectl delete pvc -l app=kafka -n kafka
-kubectl apply -f ~/Project/DS/lab/lab1/kafka.yaml
+kubectl apply -f ~/Project/DS/lab/lab1/Kafka/kafka.yaml
 kubectl get pods -n kafka -o wide -w
-~/Project/DS/lab/lab1/kafka-sync.sh 2
+~/Project/DS/lab/lab1/Kafka/kafka-sync.sh 2
 unset BOOTSTRAP; export TOPIC=lab-1-p
 kubectl delete svc web-app; kubectl delete deployment web-app
 ```
@@ -217,7 +217,7 @@ Thấy `Message delivered to lab-1-p [0]` và `[1]` ở master, và consumer ở
 ### Cảnh 9 – Phần mở rộng: nâng Kafka lên 3 broker
 🟣 **MASTER**
 ```bash
-clear; cd ~/Project/DS/lab/lab1; diff kafka.yaml kafka-3.yaml
+clear; cd ~/Project/DS/lab/lab1/Kafka; diff kafka.yaml kafka-3.yaml
 ```
 Diff cho thầy thấy đúng 3 chỗ khác: `replicas: 3` và 2 dòng quorum có `kafka-2`. Rồi nâng cấp (cắt đoạn chờ khi dựng video):
 ```bash
@@ -246,7 +246,7 @@ clear; ssh -t <USER_WORKER>@worker 'hostname; grep kafka /etc/hosts; source ~/di
 ```bash
 python producer.py
 ```
-Thấy `Message delivered to lab-1-ex [0]`, `[1]`, `[2]`.
+Consumer ở worker nhận đủ 10 message. Cả 10 có thể cùng vào **một** partition (ví dụ toàn `[0]`): message không có key nên librdkafka gom cả lô vào một partition (sticky partitioner). Đây là bình thường, không phải lỗi.
 
 ### Cảnh 11 – 2 consumer cùng nhóm (PDF Fig. 9)
 Chạy **hai consumer cùng lúc**: một trên worker (qua SSH), một trên master, cùng `group.id = test-group`.
@@ -259,9 +259,9 @@ clear; ssh -t <USER_WORKER>@worker 'hostname; source ~/dissys/bin/activate && BO
 ```bash
 clear; hostname; python consumer.py
 ```
-Đợi ~20 giây cho hai consumer chia partition, rồi ở terminal thứ ba (master, `source venv`, đã `export TOPIC` và `BOOTSTRAP`):
+Đợi ~20 giây cho hai consumer chia partition, rồi ở terminal thứ ba (master, `source venv`, đã `export TOPIC` và `BOOTSTRAP`) chạy producer **3 lần**, để các lô rơi vào nhiều partition khác nhau:
 ```bash
-python producer.py
+python producer.py; python producer.py; python producer.py
 ```
 Mỗi consumer chỉ nhận message của một số partition. Xem nhóm đã chia thế nào:
 ```bash
@@ -376,7 +376,7 @@ Nội dung viết: 3 chỗ sửa trong `kafka-3.yaml` (replicas, hai dòng quoru
 | Ảnh | Máy | Lệnh |
 |---|---|---|
 | **H1** 3 pod trên cả 2 node | master | `kubectl get pods -n kafka -o wide` |
-| **H2** Cấu hình 3 broker | master | `diff kafka.yaml kafka-3.yaml` (trong `~/Project/DS/lab/lab1`) |
+| **H2** Cấu hình 3 broker | master | `diff kafka.yaml kafka-3.yaml` (trong `~/Project/DS/lab/lab1/Kafka`) |
 | **H3** Quorum đủ 3 voter | master | `kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server localhost:9092 describe --status` |
 | **H4** Topic 3 partition, 3 replica | master | `kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --describe --bootstrap-server localhost:9092 --topic lab-1-ex` |
 | **H5** Không partition mất leader | master | `kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe --unavailable-partitions` (output rỗng) |
