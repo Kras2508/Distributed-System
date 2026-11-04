@@ -188,8 +188,13 @@ grep -nE 'replicas:|quorum' kafka.yaml
 
 ### Cảnh 7 – Tạo topic 2 partition
 🟣 **MASTER**
+Tên topic ghi **thẳng vào lệnh** (không dùng `$TOPIC`), để không bị lỗi khi biến trống. `export TOPIC=lab-1-p` ở đầu để cảnh 8 (producer trên master) dùng đúng topic này:
 ```bash
-clear; kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --create --bootstrap-server localhost:9092 --topic $TOPIC --partitions 2; kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --describe --bootstrap-server localhost:9092 --topic $TOPIC
+clear; export TOPIC=lab-1-p; echo "TOPIC=$TOPIC"; kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --create --bootstrap-server localhost:9092 --topic lab-1-p --partitions 2; kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --describe --bootstrap-server localhost:9092 --topic lab-1-p
+```
+Nếu báo `already exists` thì topic còn sót từ lần thử trước. Xóa rồi chạy lại khối trên:
+```bash
+kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --delete --bootstrap-server localhost:9092 --topic lab-1-p
 ```
 
 ### Cảnh 8 – Producer (master) và Consumer (worker), 2 broker
