@@ -22,6 +22,8 @@ Ký hiệu: 🟣 = MASTER (Fedora, `kras@fedora`), 🟠 = WORKER (Ubuntu VM, `wo
 
 ### 2.0 Chuẩn bị (không quay)
 
+Video đi theo mạch: **cluster → nginx → Kafka 2 broker (bản gốc của thầy) → nâng lên 3 broker (phần mở rộng) ngay trong video**.
+
 #### Bước A – Lấy quyền SSH vào VM worker (làm một lần)
 🟠 **WORKER** – bạn của bạn làm trong VM Ubuntu rồi gửi cho bạn **username**, **IP** và **mật khẩu** (hoặc public key):
 ```bash
@@ -29,80 +31,93 @@ sudo apt install openssh-server -y
 sudo systemctl enable --now ssh
 whoami; hostname -I
 ```
-🟣 **MASTER** – bạn tự làm trên máy mình. Thay `<USER_WORKER>` bằng username bạn nhận được.
-
-Cách 1 – đăng nhập bằng mật khẩu (đơn giản nhất): bỏ qua, ở cảnh 1 bạn chỉ cần nhập mật khẩu.
-
-Cách 2 – đăng nhập bằng SSH key (không phải gõ mật khẩu trong video):
+🟣 **MASTER** – bạn tự làm trên máy mình (thay `<USER_WORKER>`, ví dụ `qbao`):
 ```bash
 ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N ""      # bỏ qua nếu đã có key
 ssh-copy-id <USER_WORKER>@worker                       # nhập mật khẩu worker một lần duy nhất
+ssh <USER_WORKER>@worker hostname                      # kết nối thử trước, gõ yes nếu hỏi, để không hiện hộp thoại trong video
 ```
+Mật khẩu `sudo` trên worker vẫn cần (SSH key không thay nó); cảnh 1 có lệnh `sudo -v` để nhập một lần.
 
-Lần đầu SSH sẽ hỏi `Are you sure you want to continue connecting (yes/no)?` – hãy kết nối thử **trước khi quay** để gõ `yes`, tránh hiện hộp thoại này trong video:
-```bash
-ssh <USER_WORKER>@worker hostname
-```
+#### Bước B – Dựng cụm 2 broker và chạy thử (không quay)
+Cụm phải ở trạng thái **Kafka 2 broker** khi bấm quay, vì video sẽ nâng lên 3 broker trực tiếp.
 
-#### Bước B – Chạy thử mọi thứ trước khi quay (smoke test)
-Dán lần lượt trên 🟣 **MASTER**; mục nào lỗi thì sửa xong mới quay.
+🟣 **MASTER**:
 ```bash
-# 1. Mạng và SSH
+# 1. Mạng và cluster
 ping -c 2 worker
 ssh <USER_WORKER>@worker 'hostname; hostname -I'
+kubectl get nodes -o wide                         # 2 node Ready, đúng IP cố định
+kubectl get pods -A | grep -v Running             # chỉ in dòng tiêu đề = mọi pod Running (calico-node phải 1/1)
 
-# 2. Cluster
-kubectl get nodes
-kubectl get pods -A | grep -v Running            # chỉ in dòng tiêu đề = mọi pod đều Running
+# 2. Kafka 2 broker (bản gốc)
+cd ~/Project/DS/lab/lab1
+kubectl apply -f https://raw.githubusercontent.com/rancher/local-path-provisioner/master/deploy/local-path-storage.yaml
+kubectl create namespace kafka
+kubectl apply -f kafka.yaml
+kubectl get pods -n kafka -o wide -w              # chờ kafka-0, kafka-1 đều 1/1 Running rồi Ctrl+C
 
-# 3. Kafka
-kubectl get pods -n kafka
-grep kafka /etc/hosts                             # phải có kafka-0 và kafka-1
+# 3. /etc/hosts cho 2 broker
+sudo sed -i '/kafka-[0-9]/d' /etc/hosts
+for i in 0 1; do ip=$(kubectl get pod kafka-$i -n kafka -o jsonpath='{.status.podIP}'); echo "$ip kafka-$i kafka-$i.kafka-service.kafka.svc.cluster.local" | sudo tee -a /etc/hosts; done
+getent hosts kafka-0 kafka-1
 
 # 4. Python client
-ls $HOME/dissys/bin/activate
 source $HOME/dissys/bin/activate && python -c "import confluent_kafka; print(confluent_kafka.version())"
 
-# 5. Nginx chưa tồn tại (cảnh 5 sẽ tạo mới)
-kubectl get deployment web-app                    # mong đợi: NotFound. Nếu đang có thì xóa:
-# kubectl delete svc web-app; kubectl delete deployment web-app
-```
-Thử `producer.py`/`consumer.py` bằng **topic tạm** để không làm bẩn topic quay video (thay `<THƯ_MỤC_CHỨA_FILE_PY>`):
-```bash
-kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --create --bootstrap-server localhost:9092 --topic smoke-test
-cd <THƯ_MỤC_CHỨA_FILE_PY>
-# đặt topic = smoke-test trong producer.py/consumer.py, chạy consumer.py ở terminal 1, producer.py ở terminal 2, thấy 10 message là OK
+# 5. Chạy thử bằng topic tạm rồi xóa
+kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --create --bootstrap-server localhost:9092 --topic smoke-test --partitions 2
+TOPIC=smoke-test python consumer.py               # terminal 1
+TOPIC=smoke-test python producer.py               # terminal 2, thấy [0] và [1], rồi Ctrl+C consumer
 kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --delete --bootstrap-server localhost:9092 --topic smoke-test
-```
-Rồi **đổi lại tên topic** trong 2 file `.py` thành topic dùng khi quay (`test-topic`).
 
-Thử các lệnh cần `sudo` trên worker một lần (qua SSH, `-t` để nhập được mật khẩu sudo):
+# 6. Tải trước image cho nginx (để pod lên nhanh trong video), rồi dọn
+kubectl create deployment warm --image nginx --replicas 2; kubectl rollout status deployment/warm; kubectl delete deployment warm
+kubectl get deployment web-app                    # mong đợi: NotFound
+```
+Thử các lệnh cần `sudo` trên worker một lần (`-t` để nhập được mật khẩu sudo):
 ```bash
 ssh -t <USER_WORKER>@worker 'sudo ufw status; sudo systemctl status kubelet --no-pager | head -3'
 ```
+**Quan trọng:** không tạo trước topic `lab-1-p` và `lab-1-ex`; video sẽ tạo chúng. Chưa nâng lên `kafka-3.yaml` trước khi quay.
 
 #### Bước C – Bố cục màn hình và quay
-- Cluster và Kafka đã chạy xong, 2 node `Ready`, 2 pod kafka `Running`.
-- **2 terminal cạnh nhau**: trái là 🟣 master, phải là 🟠 worker (cửa sổ phải sẽ SSH vào VM ở cảnh 1). Font ≥ 16pt.
-- Mỗi terminal gõ sẵn: `clear`. Quay bằng OBS hoặc `Ctrl+Alt+Shift+R`.
-- Điền trước biến này ở terminal 🟣 master (một lần, trước khi quay):
+- **2 terminal cạnh nhau**: trái là 🟣 master, phải là 🟠 worker (SSH ở cảnh 1). Font ≥ 16pt.
+- Mỗi terminal gõ sẵn `clear`. Quay bằng OBS hoặc `Ctrl+Alt+Shift+R`.
+- Ở terminal 🟣 master, mở venv và đặt topic của phần 2 broker (một lần, trước khi quay):
 ```bash
-TOPIC=test-topic
+cd ~/Project/DS/lab/lab1
+source $HOME/dissys/bin/activate
+export TOPIC=lab-1-p
 ```
 - Giữa các cảnh dừng ~3 giây cho thầy đọc output, rồi `clear`.
-- Mật khẩu khi gõ không hiện ra chữ nào, nhưng nên **che hoặc dùng SSH key** để khỏi lộ trong lúc quay.
+- Mật khẩu khi gõ không hiện chữ; nên dùng SSH key để khỏi lộ trong video.
+- **Không để IP đổi giữa chừng** (kiểm tra `hostname -I` trên hai máy). IP đổi là Calico và Kafka hỏng; xem `instruction.md` mục 5.9.
+
+#### Quay lại (retake) từ cụm 3 broker về 2 broker
+Cần khi quay hỏng và muốn quay lại từ đầu; **topic và dữ liệu sẽ mất**:
+```bash
+kubectl delete configmap kafka-config -n kafka; kubectl delete service kafka-service -n kafka; kubectl delete statefulset kafka -n kafka; kubectl delete pvc -l app=kafka -n kafka
+kubectl apply -f ~/Project/DS/lab/lab1/kafka.yaml
+kubectl get pods -n kafka -o wide -w
+sudo sed -i '/kafka-[0-9]/d' /etc/hosts
+for i in 0 1; do ip=$(kubectl get pod kafka-$i -n kafka -o jsonpath='{.status.podIP}'); echo "$ip kafka-$i kafka-$i.kafka-service.kafka.svc.cluster.local" | sudo tee -a /etc/hosts; done
+unset BOOTSTRAP; export TOPIC=lab-1-p
+kubectl delete svc web-app; kubectl delete deployment web-app
+```
 
 ### Cảnh 1 – Mở 2 bên và thông tin hai máy
-**Bước đầu tiên trong video:** ở terminal bên phải, SSH vào worker rồi nhập mật khẩu (hoặc tự vào luôn nếu đã `ssh-copy-id`). Sau lệnh này, terminal phải **chính là máy worker**: prompt đổi thành `<USER_WORKER>@worker`.
+**Bước đầu tiên trong video:** ở terminal bên phải, SSH vào worker rồi nhập mật khẩu (hoặc tự vào nếu đã `ssh-copy-id`). Sau lệnh này, terminal phải **chính là máy worker**: prompt đổi thành `<USER_WORKER>@worker`.
+
 🟣 **MASTER** (terminal phải, dùng để mở worker)
 ```bash
 ssh <USER_WORKER>@worker
 ```
-🟠 **WORKER** (ngay sau khi đăng nhập, ở terminal phải) – nhập mật khẩu sudo một lần để cảnh 2 và 4 không bị hỏi lại (nhớ khoảng 15 phút):
+🟠 **WORKER** (ngay sau khi đăng nhập) – nhập mật khẩu sudo một lần để cảnh 2 và 4 không bị hỏi lại (nhớ khoảng 15 phút):
 ```bash
 sudo -v
 ```
-Sau đó chạy thông tin hai máy:
+Rồi chạy thông tin hai máy:
 
 🟣 **MASTER** (terminal trái)
 ```bash
@@ -112,7 +127,7 @@ clear; hostname; hostname -I; cat /etc/hosts
 ```bash
 clear; hostname; hostname -I; cat /etc/hosts
 ```
-Nếu gap giữa các cảnh quá 15 phút và `sudo` hỏi lại mật khẩu thì chạy lại `sudo -v` trước khi qua cảnh tiếp.
+Nếu `sudo` hỏi lại mật khẩu (quá 15 phút giữa các cảnh) thì chạy lại `sudo -v` ở terminal worker.
 
 ### Cảnh 2 – Cấu hình hệ thống (swap, SELinux, firewall, kernel)
 🟣 **MASTER**
@@ -154,42 +169,88 @@ xdg-open http://$(hostname -I | awk '{print $1}'):$NODEPORT
 clear; hostname; curl -s http://fedora:<NODEPORT> | head -5
 ```
 
-### Cảnh 6 – Kafka đã deploy
+### Cảnh 6 – Kafka 2 broker (bản gốc của thầy)
 🟣 **MASTER**
 ```bash
 clear; kubectl get storageclass; kubectl get all,configmap,pvc -n kafka; kubectl get pods -n kafka -o wide
 ```
-
-### Cảnh 7 – Tạo topic
-🟣 **MASTER**
+Cho thầy thấy cấu hình 2 broker (3 dòng liên quan quorum và replicas):
 ```bash
-clear; kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --create --bootstrap-server localhost:9092 --topic $TOPIC; kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --describe --bootstrap-server localhost:9092 --topic $TOPIC
+grep -nE 'replicas:|quorum' kafka.yaml
 ```
 
-### Cảnh 8 – Producer và Consumer
-Chia 2 terminal trên 🟣 master (trái = consumer, phải = producer). Cả hai đều chạy khối này trước:
+### Cảnh 7 – Tạo topic 2 partition
+🟣 **MASTER**
 ```bash
-clear; grep kafka /etc/hosts; source $HOME/dissys/bin/activate; cd <THƯ_MỤC_CHỨA_FILE_PY>
+clear; kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --create --bootstrap-server localhost:9092 --topic $TOPIC --partitions 2; kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --describe --bootstrap-server localhost:9092 --topic $TOPIC
+```
+
+### Cảnh 8 – Producer và Consumer (2 broker)
+Chia 2 terminal trên 🟣 master (trái = consumer, phải = producer). Cả hai đã `source venv`, `cd` đúng thư mục và `export TOPIC=lab-1-p` (xem Bước C). Chạy khối này ở cả hai:
+```bash
+clear; grep kafka /etc/hosts; echo "bootstrap = ${BOOTSTRAP:-kafka-0:9092,kafka-1:9092} | topic = $TOPIC"
 ```
 Terminal trái (consumer, chạy trước, để chạy):
 ```bash
 python consumer.py
 ```
-Terminal phải (producer, chạy sau khi consumer đã chạy):
+Terminal phải (producer, chạy sau khi consumer đã chạy ~15 giây):
 ```bash
 python producer.py
 ```
-Chờ consumer in đủ 10 dòng `Received message: Hello Kafka ...`, rồi `Ctrl+C` ở terminal trái.
+Thấy `Message delivered to lab-1-p [0]` và `[1]`, consumer in 10 dòng `Received message: Hello Kafka ...`. `Ctrl+C` consumer.
 
-### Cảnh 9 – (Tuỳ chọn) Scale và dọn
-Chỉ quay nếu nhóm có làm phần mở rộng.
+### Cảnh 9 – Phần mở rộng: nâng Kafka lên 3 broker
 🟣 **MASTER**
 ```bash
-clear; kubectl get pods -n kafka -o wide
+clear; cd ~/Project/DS/lab/lab1; diff kafka.yaml kafka-3.yaml
 ```
-Dọn nginx cuối video:
+Dòng diff cho thầy thấy đúng 3 chỗ khác: `replicas: 3` và 2 dòng quorum có `kafka-2`. Rồi nâng cấp (cắt đoạn chờ khi dựng video):
 ```bash
-kubectl delete svc web-app; kubectl delete deployment web-app
+kubectl apply -f kafka-3.yaml; kubectl rollout restart statefulset kafka -n kafka; kubectl rollout status statefulset kafka -n kafka; kubectl get pods -n kafka -o wide
+```
+Cập nhật hosts cho 3 broker (pod mới có IP mới):
+```bash
+sudo sed -i '/kafka-[0-9]/d' /etc/hosts; for i in 0 1 2; do ip=$(kubectl get pod kafka-$i -n kafka -o jsonpath='{.status.podIP}'); echo "$ip kafka-$i kafka-$i.kafka-service.kafka.svc.cluster.local" | sudo tee -a /etc/hosts; done; getent hosts kafka-0 kafka-1 kafka-2
+```
+Kiểm tra cụm khỏe (phải không in dòng nào) và quorum 3 voter:
+```bash
+kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe --unavailable-partitions; kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server localhost:9092 describe --status
+```
+Nếu `--unavailable-partitions` vẫn in dòng `Leader: none` thì chờ 30 giây chạy lại; nếu vẫn lỗi, xem `instruction.md` mục 5.9 (thường do `calico-node` 0/1 hoặc IP worker đổi).
+
+### Cảnh 10 – Topic 3 partition, 3 replica và producer/consumer 3 broker
+🟣 **MASTER**
+```bash
+clear; export TOPIC=lab-1-ex; export BOOTSTRAP=kafka-0:9092,kafka-1:9092,kafka-2:9092; kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --create --bootstrap-server localhost:9092 --topic $TOPIC --partitions 3 --replication-factor 3; kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --describe --bootstrap-server localhost:9092 --topic $TOPIC
+```
+(Cần `export` ở **cả hai** terminal producer/consumer: lặp lại hai lệnh `export TOPIC=...; export BOOTSTRAP=...` ở terminal còn lại.)
+
+Terminal trái (consumer):
+```bash
+clear; python consumer.py
+```
+Terminal phải (producer):
+```bash
+clear; python producer.py
+```
+Thấy `Message delivered to lab-1-ex [0]`, `[1]`, `[2]`.
+
+### Cảnh 11 – 2 consumer cùng nhóm (PDF Fig. 9)
+Mở thêm terminal thứ ba (đã `source venv`, `cd` đúng chỗ, `export TOPIC` và `BOOTSTRAP` như cảnh 10). Chạy `python consumer.py` ở **hai** terminal, đợi ~20 giây cho chúng chia partition, rồi chạy producer:
+```bash
+python consumer.py          # terminal 1 và terminal 2
+python producer.py          # terminal 3
+```
+Mỗi consumer chỉ nhận message của một số partition. Xem nhóm đã chia thế nào:
+```bash
+kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group test-group
+```
+
+### Cảnh 12 – Dọn (cuối video)
+🟣 **MASTER**
+```bash
+kubectl delete svc web-app; kubectl delete deployment web-app; kubectl get all
 ```
 
 ### Thứ tự tóm tắt
@@ -200,12 +261,15 @@ kubectl delete svc web-app; kubectl delete deployment web-app
 | 3 | containerd + công cụ K8s | 🟣 🟠 |
 | 4 | Node Ready, pod hệ thống | 🟣 (🟠 kubelet) |
 | 5 | Nginx + NodePort + trình duyệt | 🟣 (🟠 curl) |
-| 6 | Kafka đã deploy | 🟣 |
-| 7 | Tạo topic | 🟣 |
-| 8 | Producer / Consumer | 🟣 |
-| 9 | (Tuỳ chọn) Scale, dọn | 🟣 |
+| 6 | Kafka 2 broker đã deploy | 🟣 |
+| 7 | Tạo topic `lab-1-p` (2 partition) | 🟣 |
+| 8 | Producer / Consumer với 2 broker | 🟣 |
+| 9 | Nâng lên 3 broker (`kafka-3.yaml`), hosts, kiểm tra quorum | 🟣 |
+| 10 | Topic `lab-1-ex` (3 partition, 3 replica), producer/consumer 3 broker | 🟣 |
+| 11 | 2 consumer cùng nhóm (Fig. 9) | 🟣 |
+| 12 | Dọn | 🟣 |
 
-Mẹo: khối nào dài có thể lỗi vì copy xuống dòng; dán thử trước khi quay. Nếu lệnh in ra quá dài (cảnh 6), có thể thêm `| head -40`.
+Mẹo: khối nào dài có thể lỗi vì copy xuống dòng; dán thử trước khi quay. Nếu output quá dài (cảnh 6), thêm `| head -40`.
 
 ## 3. Báo cáo – dàn ý và chỗ cần ảnh
 
@@ -285,12 +349,50 @@ Nội dung viết: code hai file, cách chạy, ý nghĩa `group.id`, `auto.offs
 | **G3** Producer gửi message | terminal 2 | `python producer.py` – thấy 10 dòng `Message delivered to ... [partition]` |
 | **G4** (khuyến khích) Hai terminal cạnh nhau | màn hình chia đôi | chụp cùng lúc producer + consumer |
 
-### Phần 8 – Mở rộng (làm thêm thì điểm cộng, tùy yêu cầu thầy)
-- Scale lên 3 broker: ảnh `kubectl get pods -n kafka -o wide` có `kafka-2`.
-- Thử 2 consumer cùng `group.id` để thấy partition chia ra (Fig. 9): chạy 2 terminal `python consumer.py`, chụp output.
+### Phần 8 – Mở rộng: scale Kafka lên 3 broker (làm thêm thì điểm cộng, tùy yêu cầu thầy)
+Nội dung viết: 3 chỗ sửa trong `kafka-3.yaml` (replicas, hai dòng quorum, có `kafka-2`); vì sao phải `rollout restart`; `ReplicationFactor: 3` + `Isr` đủ 3 broker nghĩa là chịu được 1 broker chết; topic `lab-1-ex` chia 3 partition cho 3 leader; so sánh Fig. 8 (1 consumer) và Fig. 9 (nhiều consumer cùng nhóm).
+
+| Ảnh | Máy | Lệnh |
+|---|---|---|
+| **H1** 3 pod trên cả 2 node | master | `kubectl get pods -n kafka -o wide` |
+| **H2** Cấu hình 3 broker | master | `diff kafka.yaml kafka-3.yaml` (trong `~/Project/DS/lab/lab1`) |
+| **H3** Quorum đủ 3 voter | master | `kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server localhost:9092 describe --status` |
+| **H4** Topic 3 partition, 3 replica | master | `kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --describe --bootstrap-server localhost:9092 --topic lab-1-ex` |
+| **H5** Không partition mất leader | master | `kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe --unavailable-partitions` (output rỗng) |
+| **H6 + H7** Producer và consumer cạnh nhau | master | `python producer.py` và `python consumer.py`, chia đôi màn hình |
+| **H8** 2 consumer cùng nhóm (Fig. 9) | master | 3 terminal: `python consumer.py` ×2 rồi `python producer.py` |
+| **H9** (tuỳ chọn) Nhóm consumer | master | `kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group test-group` |
+
+#### Các figure sẽ điền vào báo cáo (đánh số và chú thích)
+Đặt ảnh vào đúng chỗ, mỗi ảnh có chú thích `Hình N: ...`:
+
+| Figure | Ảnh | Chú thích gợi ý | Đặt ở |
+|---|---|---|---|
+| Hình 1 | A3 | Hai máy ping nhau bằng hostname `fedora` và `worker` | Phần 1 |
+| Hình 2 | B1, B2, B3 | Swap tắt, SELinux Permissive, firewall tắt | Phần 2 |
+| Hình 3 | D3 | `kubectl get nodes`, 2 node Ready (PDF Fig. 4) | Phần 4 |
+| Hình 4 | D4 | `kubectl get pods --all-namespaces`, tất cả Running (PDF Fig. 3) | Phần 4 |
+| Hình 5 | E1 | `kubectl get svc web-app`, NodePort | Phần 5 |
+| Hình 6 | E2 | `kubectl get pods -o wide`, 2 pod trên 2 node | Phần 5 |
+| Hình 7 | E3 | Trang "Welcome to nginx!" | Phần 5 |
+| Hình 8 | F3 | `kubectl get pods -n kafka -o wide` (PDF Fig. 10) | Phần 6 |
+| Hình 9 | F4 | Topic: partition và leader | Phần 6 |
+| Hình 10 | G2, G3 | Producer gửi, consumer nhận message | Phần 7 |
+| Hình 11 | H1 | 3 broker chạy trên 2 node | Phần 8 |
+| Hình 12 | H3 | Quorum KRaft có 3 voter | Phần 8 |
+| Hình 13 | H4, H5 | Topic `lab-1-ex`: 3 partition, 3 replica, không partition mất leader | Phần 8 |
+| Hình 14 | H6 + H7 | Producer và consumer với cụm 3 broker | Phần 8 |
+| Hình 15 | H8 | 2 consumer cùng nhóm chia partition (PDF Fig. 9) | Phần 8 |
+| Hình 16 | log `kafka-1` + `calico-node` 0/1 → 1/1 | Sự cố mạng pod do IP worker đổi và cách sửa | Phần 9 |
 
 ### Phần 9 – Khó khăn & cách giải quyết
-Liệt kê lỗi thực tế gặp (VD: VM để NAT nên không ping được; swap/ZRAM; `SystemdCgroup`; thiếu `/etc/hosts`; IP pod đổi) và cách sửa. Rất nên có phần này.
+Liệt kê lỗi thực tế gặp và cách sửa. Rất nên có phần này. Các lỗi đã gặp trong quá trình làm:
+- VM để NAT nên Fedora không ping được → đổi **Bridged Adapter** trong VirtualBox.
+- Swap/ZRAM chưa tắt, `kubeadm init` báo lỗi.
+- `kubeadm init`/`join` báo port 10250 đang dùng và file đã tồn tại do cluster cũ còn sót → `kubeadm reset` rồi làm lại.
+- Mở `/etc/hosts` bằng nano không `sudo` → `Permission denied`.
+- `/etc/hosts` sai IP pod → `Failed to connect to broker ... Invalid argument`.
+- **Mạng pod hỏng do IP worker đổi** (DHCP): log `kafka-1` có `UnknownHostException`, `calico-node` `0/1`, `__consumer_offsets` có partition `Leader: none`, consumer không nhận message. Sửa bằng restart `calico-node` và đặt IP cố định (ảnh Hình 16; chi tiết ở `instruction.md` mục 5.9).
 
 ### Phần 10 – Kết luận & phụ lục
 Rút ra gì; phụ lục: `kafka.yaml`, `producer.py`, `consumer.py`, các file cấu hình đã sửa.

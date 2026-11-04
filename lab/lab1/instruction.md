@@ -79,14 +79,16 @@ sudo swapoff -a
 
 🟢 Kiểm tra cả hai: `swapon --show` → **không in ra gì** là đạt.
 
-### 1.2 Tắt SELinux
+### 1.2 Chuyển SELinux sang Permissive
 
-🟣 **[MASTER – FEDORA]** (bắt buộc):
+🟣 **[MASTER – FEDORA]** (bắt buộc). PDF ghi `disabled`, nhưng `permissive` là đủ để Kubernetes chạy và dễ khôi phục hơn (không cần reboot khi dọn lab):
 ```bash
-sudo nano /etc/selinux/config          # đổi dòng thành:  SELINUX=disabled
-sudo setenforce 0                      # có hiệu lực ngay
-getenforce                             # phải ra Permissive (sau reboot: Disabled)
+sudo nano /etc/selinux/config          # đổi dòng thành:  SELINUX=permissive
+sudo setenforce 0                      # có hiệu lực ngay, không cần reboot
+getenforce                             # phải ra Permissive
+grep ^SELINUX= /etc/selinux/config     # phải ra SELINUX=permissive
 ```
+Phải sửa file config; nếu chỉ chạy `setenforce 0` thì sau lần reboot ở bước 1.9 máy quay về `Enforcing` và có thể làm hỏng cluster.
 
 🟠 **[WORKER – UBUNTU]**: Ubuntu mặc định **không có SELinux → bỏ qua bước này**.
 
@@ -222,7 +224,7 @@ sudo reboot
 ```
 (kubelet sẽ tự restart liên tục tới khi init/join – bình thường.)
 
-Sau reboot kiểm tra lại: `swapon --show` (rỗng), `getenforce` trên Fedora (Disabled/Permissive), `ping` hai chiều còn OK, `/etc/hosts` còn nguyên.
+Sau reboot kiểm tra lại: `swapon --show` (rỗng), `getenforce` trên Fedora (phải là Permissive), `ping` hai chiều còn OK, `/etc/hosts` còn nguyên.
 
 ---
 
@@ -410,13 +412,71 @@ python producer.py       # terminal 2
 📸 Chụp `get pods -n kafka -o wide` và output cả 2 terminal.
 
 ### 5.7 (Mở rộng) Scale lên 3 broker
-1. Sửa `replicas: 3` trong StatefulSet.
-2. Thêm `kafka-2` vào 2 dòng quorum trong ConfigMap:
+
+Làm trên bản sao `kafka-3.yaml` để giữ nguyên file gốc của thầy (`cp kafka.yaml kafka-3.yaml`).
+
+**1. Sửa 3 chỗ trong `kafka-3.yaml`:**
+- `replicas: 2` đổi thành `replicas: 3`.
+- Thêm `kafka-2` vào 2 dòng quorum trong ConfigMap:
 ```text
 controller.quorum.bootstrap.servers=kafka-0.kafka-service.kafka.svc.cluster.local:9093,kafka-1.kafka-service.kafka.svc.cluster.local:9093,kafka-2.kafka-service.kafka.svc.cluster.local:9093
 controller.quorum.voters=0@kafka-0.kafka-service.kafka.svc.cluster.local:9093,1@kafka-1.kafka-service.kafka.svc.cluster.local:9093,2@kafka-2.kafka-service.kafka.svc.cluster.local:9093
 ```
-3. `kubectl apply -f kafka.yaml`, thêm `kafka-2` vào `/etc/hosts` và `bootstrap.servers`.
+
+**2. Apply rồi restart để các broker cũ nhận quorum mới:**
+```bash
+kubectl apply --dry-run=client -f kafka-3.yaml
+kubectl apply -f kafka-3.yaml
+kubectl rollout restart statefulset kafka -n kafka
+kubectl get pods -n kafka -o wide -w        # chờ cả 3 pod 1/1 Running
+```
+
+**3. Cập nhật client:** lấy IP 3 pod, sửa `/etc/hosts` (đủ `kafka-0`, `kafka-1`, `kafka-2`, IP đổi sau khi restart), và đổi `bootstrap.servers` trong `producer.py`, `consumer.py` thành `'kafka-0:9092,kafka-1:9092,kafka-2:9092'`.
+
+**4. Tạo topic 3 partition, 3 replica:**
+```bash
+kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh \
+  --create --bootstrap-server localhost:9092 --topic lab-1-ex --partitions 3 --replication-factor 3
+```
+
+**5. Kiểm tra cluster khỏe (phải làm trước khi test client):**
+```bash
+kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh \
+  --bootstrap-server localhost:9092 --describe --unavailable-partitions   # không in dòng nào
+```
+Có dòng `Leader: none` nghĩa là một broker chưa gia nhập cụm. Xem 5.9 bên dưới.
+
+**6. Chạy producer/consumer với topic `lab-1-ex`** (trong `.py` đổi tên topic cho khớp): chạy `consumer.py` trước, `producer.py` sau. Producer phải in `[0]`, `[1]`, `[2]`.
+
+**7. Thử nhiều consumer cùng nhóm (PDF Fig. 9):** mở 2 terminal chạy `python consumer.py` (cùng `group.id = test-group`) rồi chạy `python producer.py`. Mỗi consumer chỉ nhận message của một số partition.
+
+#### Ảnh cần chụp cho phần mở rộng
+| Ảnh | Chứng minh | Máy | Lệnh |
+|---|---|---|---|
+| **H1** | 3 pod chạy trên cả 2 node | master | `kubectl get pods -n kafka -o wide` |
+| **H2** | Đã sửa cấu hình thành 3 broker | master | `diff kafka.yaml kafka-3.yaml` (chạy trong `~/Project/DS/lab/lab1`) |
+| **H3** | Quorum KRaft có đủ 3 voter | master | `kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server localhost:9092 describe --status` |
+| **H4** | Topic 3 partition, 3 replica, leader chia đều, `Isr` đủ 3 | master | `kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --describe --bootstrap-server localhost:9092 --topic lab-1-ex` |
+| **H5** | Không partition nào mất leader | master | `kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe --unavailable-partitions` (output rỗng) |
+| **H6** | Producer gửi vào nhiều partition | master | `python producer.py` (thấy `[0]`, `[1]`, `[2]`) |
+| **H7** | Consumer nhận message | master | `python consumer.py` (chụp cạnh H6 trong cùng một ảnh) |
+| **H8** | 2 consumer cùng nhóm chia partition (Fig. 9) | master | 3 terminal: `python consumer.py` ×2 rồi `python producer.py`, chụp cả 3 |
+| **H9** (tuỳ chọn) | Nhóm consumer và cách chia partition | master | `kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group test-group` |
+
+#### 5.9 Sự cố thực tế khi scale: `kafka-1` Running nhưng consumer không nhận
+Triệu chứng: producer gửi được, consumer im lặng, `kafka-consumer-groups.sh` treo. Nguyên nhân gặp thực tế:
+1. `kubectl describe` topic `__consumer_offsets` có nhiều partition `Leader: none` (do broker 1 không gia nhập cụm).
+2. `kubectl logs kafka-1 -n kafka` có `java.net.UnknownHostException: kafka-2.kafka-service...`: pod trên worker không phân giải được DNS các pod ở master, nghĩa là **mạng pod giữa 2 node (Calico) bị hỏng**.
+3. `kubectl get pods -n kube-system -o wide | grep calico` thấy `calico-node` **0/1**, và IP node của worker trong pod `calico-node` khác IP hiện tại. Nguyên nhân: **IP của worker đổi** (DHCP).
+
+Cách sửa:
+```bash
+kubectl delete pod -n kube-system -l k8s-app=calico-node        # Calico nhận lại IP mới
+kubectl get pods -n kube-system -o wide -w | grep calico         # chờ 1/1
+grep -E 'fedora|worker' /etc/hosts                               # kiểm tra IP trong hosts của cả hai máy
+kubectl delete pod kafka-1 -n kafka                              # chạy lại broker 1, cập nhật /etc/hosts IP mới
+```
+Để không lặp lại: đặt **DHCP reservation** trên router (hoặc IP tĩnh bằng netplan trong VM) cho cả hai máy. 📸 Hai ảnh nên chụp cho báo cáo (phần "Khó khăn"): log `UnknownHostException` của `kafka-1` và `kubectl get pods -n kube-system` lúc `calico-node` `0/1`, rồi sau khi sửa `1/1`.
 
 ### 5.8 Xóa Kafka hoàn toàn
 ```bash
@@ -474,7 +534,7 @@ Sau reboot: cập nhật `/etc/hosts` nếu IP đổi, rồi làm lại từ **b
 
 **Cả hai máy**
 - [ ] Mạng thông nhau (VM = Bridged), IP không đổi
-- [ ] Tắt swap, firewall; (Fedora) tắt SELinux
+- [ ] Tắt swap, firewall; (Fedora) SELinux = Permissive
 - [ ] Hostname: `fedora` / `worker`; `/etc/hosts` có cả 2 dòng ở cả hai máy
 - [ ] modules + sysctl; repo; containerd (`SystemdCgroup = true`); kubelet/kubeadm/kubectl; reboot
 
