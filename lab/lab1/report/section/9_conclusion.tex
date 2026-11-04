@@ -8,3 +8,5 @@ The main lessons from the lab are:
   \item \textbf{Clients outside the cluster depend on name resolution.} Brokers advertise in-cluster DNS names, so external clients need correct, current mappings. We automated this with a script instead of editing files by hand.
   \item \textbf{Replication factor decides fault tolerance.} The internal \texttt{\_\_consumer\_offsets} topic had a single replica, so losing one broker stopped every consumer group, while the user topic with three replicas kept working.
 \end{itemize}
+
+The demonstration video is available \href{https://drive.google.com/file/d/1vt1gSi3rFyqwgYjLTku98itF4pYOvKZU/view?usp=sharing}{\textbf{HERE}}.

@@ -13,7 +13,7 @@ kubectl create namespace kafka
 \end{lstlisting}
 
 \subsection{Kafka manifest}
-The provided manifest \texttt{kafka.yaml} (Appendix~\ref{app:kafka}) contains three objects:
+The provided manifest \texttt{kafka.yaml} contains three objects:
 \begin{itemize}
   \item a \textbf{ConfigMap} \texttt{kafka-config} holding the shared \texttt{base.properties} (roles, listeners, log directory, quorum voters);
   \item a headless \textbf{Service} \texttt{kafka-service} (\texttt{clusterIP: None}), which gives every pod a stable DNS name such as \texttt{kafka-0.kafka-service.kafka.svc.cluster.local}. Pod IPs change whenever a pod is recreated, but these names do not;
@@ -45,10 +45,10 @@ The brokers advertise their in-cluster DNS names. A client outside the pods firs
 <POD_KAFKA_0_IP> kafka-0 kafka-0.kafka-service.kafka.svc.cluster.local
 <POD_KAFKA_1_IP> kafka-1 kafka-1.kafka-service.kafka.svc.cluster.local
 \end{lstlisting}
-Pod IPs change every time a pod is recreated, and the entries are needed on both nodes because the consumer runs on the worker. We therefore wrote a small script, \texttt{kafka-sync.sh} (Appendix~\ref{app:sync}), which runs on the master, reads the current pod IPs with \texttt{kubectl}, and rewrites the Kafka entries in \texttt{/etc/hosts} on the master and, over SSH, on the worker.
+Pod IPs change every time a pod is recreated, and the entries are needed on both nodes because the consumer runs on the worker. We therefore wrote a small script, \texttt{kafka-sync.sh}, which runs on the master, reads the current pod IPs with \texttt{kubectl}, and rewrites the Kafka entries in \texttt{/etc/hosts} on the master and, over SSH, on the worker.
 
 \subsection{Producer and consumer}
-The Python clients follow the lab guide. The only change is that the bootstrap servers and the topic are read from the environment variables \texttt{BOOTSTRAP} and \texttt{TOPIC} (default: two brokers and topic \texttt{lab-1}), so the same files work for the two- and three-broker clusters (Appendix~\ref{app:clients}). The consumer uses \texttt{group.id = test-group} and \texttt{auto.offset.reset = earliest}. The clients run in a Python 3.10 virtual environment with \texttt{confluent-kafka}.
+The Python clients follow the lab guide. The only change is that the bootstrap servers and the topic are read from the environment variables \texttt{BOOTSTRAP} and \texttt{TOPIC} (default: two brokers and topic \texttt{lab-1}), so the same files work for the two- and three-broker clusters. The consumer uses \texttt{group.id = test-group} and \texttt{auto.offset.reset = earliest}. The clients run in a Python 3.10 virtual environment with \texttt{confluent-kafka}.
 
 The two-broker cluster was first tested with both clients on the master and the default single-partition topic \texttt{lab-1} (Figure~\ref{fig:producer-consumer-2.png}). The ten records all went to partition 0 and were read back in order. They have offsets 10--19 because this was the second run on the topic, and the group had already committed offsets 0--9.
 

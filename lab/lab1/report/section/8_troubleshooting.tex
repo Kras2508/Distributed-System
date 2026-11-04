@@ -32,7 +32,7 @@ The first \texttt{kubeadm init} on the master failed its pre-flight checks becau
   [ERROR Port-10250]: Port 10250 is in use
   [ERROR DirAvailable--var-lib-etcd]: /var/lib/etcd is not empty
 \end{lstlisting}
-The worker had the same problem when joining (\texttt{/etc/kubernetes/kubelet.conf already exists}, \texttt{Port 10250 is in use}). Both nodes were cleaned with the reset procedure from the lab guide (Appendix~\ref{app:reset}). Ignoring the errors with \texttt{--ignore-preflight-errors} would have produced an inconsistent cluster.
+The worker had the same problem when joining (\texttt{/etc/kubernetes/kubelet.conf already exists}, \texttt{Port 10250 is in use}). Both nodes were cleaned with the reset procedure from the lab guide (\texttt{kubeadm reset -f}, then removing \texttt{/etc/kubernetes}, \texttt{/var/lib/etcd}, \texttt{/var/lib/kubelet/*}, \texttt{/etc/cni/net.d} and \texttt{\$HOME/.kube}, and rebooting). Ignoring the errors with \texttt{--ignore-preflight-errors} would have produced an inconsistent cluster.
 
 \subsection{Consumers stuck: a broken pod network}
 After the scale-out, the producer could still write, but no consumer received anything, and even the built-in \texttt{kafka-console-consumer.sh} returned \emph{0 messages}. Reading a partition directly (\texttt{--partition 0 --offset earliest}, which needs no consumer group) did return the data, so the records were stored and the problem was in group coordination. The internal topic \texttt{\_\_consumer\_offsets} had a replication factor of 1, and every partition hosted on broker 1 had no leader:
