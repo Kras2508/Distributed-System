@@ -71,7 +71,7 @@ Chuẩn bị: hạ tầng đã chạy (`bash ../lab4/k8s/check.sh`). Mọi termi
 | 7 | `kubectl exec -it etcd-0 -n etcd -- etcdctl put /monitor/config/<host> '{"interval": 5}'` | Agent nhận cấu hình **từ etcd**, không phải từ server. Thiếu `metrics` thì dùng mặc định (tương thích ngược) |
 | 8 | Server: `config <host> {"interval": "sai"` | Agent: `cấu hình không hợp lệ, giữ cấu hình cũ` |
 | 9 | Mở `rwlock.py` và `config_store.py` (`get`, `_set`) | Ai đọc, ai ghi, vì sao cần lock, ưu tiên writer |
-| 10 | 🟠 `kill -9 $(pgrep -f client.py)` | Khoảng 6 giây sau server: `DEAD`. Bật lại thì `ALIVE` |
+| 10 | 🟠 `kill -9 $(pgrep -f client.py)` | Khoảng 10 giây sau server: `DEAD`. Bật lại thì `ALIVE` |
 | 11 | 🟠 Ctrl+C agent | `lease revoked`, server báo `DEAD` **ngay**. So sánh với bước 10 |
 | 12 | Server: `<host> uptime` | Lệnh gRPC của Lab 2 vẫn chạy |
 

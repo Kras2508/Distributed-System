@@ -14,6 +14,7 @@ Lệnh gõ trên terminal của server:
     help | quit
 """
 import argparse
+import os
 import itertools
 import json
 import queue
@@ -30,6 +31,27 @@ import monitor_pb2_grpc as pb_grpc
 from config_store import connect_etcd
 from heartbeat import HEARTBEAT_PREFIX
 from metrics import METRIC_NAMES
+
+
+def _env(key, default):
+    """Đọc biến từ môi trường, hoặc từ file .env gần nhất (lab/.env). Sửa IP ở đó cho mọi lab."""
+    if os.environ.get(key):
+        return os.environ[key]
+    d = os.path.dirname(os.path.abspath(__file__))
+    for _ in range(4):
+        path = os.path.join(d, ".env")
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    k, sep, v = line.strip().partition("=")
+                    if sep and k.strip() == key and v.strip():
+                        return v.strip().strip("'\"")
+            break
+        d = os.path.dirname(d)
+    return default
+
+
+IP_FEDORA = _env("IP_FEDORA", "localhost")
 
 CONFIG_PREFIX = "/monitor/config/"
 
@@ -84,7 +106,7 @@ class HealthView:
     def metrics(self, host, items):
         with self._lock:
             n = self._node(host)
-            n["metrics"].update(items)
+            n["metrics"] = dict(items)   # chỉ giữ metric agent đang gửi (config bớt metric thì cột thành "-")
             n["last_metric"] = time.time()
 
     def table(self):
@@ -286,7 +308,7 @@ def main():
     signal.signal(signal.SIGTERM, _raise_interrupt)   # `kill <pid>` tắt gọn như Ctrl+C
     ap = argparse.ArgumentParser(description="Lab 3 monitoring server (gRPC + etcd)")
     ap.add_argument("--port", type=int, default=50051)
-    ap.add_argument("--etcd", default="localhost:2379", help="host:port của etcd")
+    ap.add_argument("--etcd", default=f"{IP_FEDORA}:32379", help="host:port của etcd (mặc định NodePort trên IP_FEDORA)")
     ap.add_argument("--table-interval", type=float, default=20,
                     help="tự in bảng sức khỏe mỗi N giây (0 = tắt)")
     ap.add_argument("--quiet", action="store_true", help="không in từng batch metric")

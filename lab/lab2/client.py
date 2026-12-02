@@ -9,6 +9,7 @@ Ví dụ:
     python client.py --server localhost:50051 --hostname test-a     # giả lập máy thứ 2
 """
 import argparse
+import os
 import queue
 import signal
 import socket
@@ -21,6 +22,27 @@ import grpc
 import metrics
 import monitor_pb2 as pb
 import monitor_pb2_grpc as pb_grpc
+
+
+def _env(key, default):
+    """Đọc biến từ môi trường, hoặc từ file .env gần nhất (lab/.env). Sửa IP ở đó cho mọi lab."""
+    if os.environ.get(key):
+        return os.environ[key]
+    d = os.path.dirname(os.path.abspath(__file__))
+    for _ in range(4):
+        path = os.path.join(d, ".env")
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    k, sep, v = line.strip().partition("=")
+                    if sep and k.strip() == key and v.strip():
+                        return v.strip().strip("'\"")
+            break
+        d = os.path.dirname(d)
+    return default
+
+
+IP_FEDORA = _env("IP_FEDORA", "localhost")
 
 CHANNEL_OPTIONS = [
     ("grpc.keepalive_time_ms", 10000),      # phát hiện server chết/mất mạng trong ~15s
@@ -57,7 +79,8 @@ class Agent:
             ])
             try:
                 self.stub.ReportMetrics(batch, timeout=5)   # unary: nên có timeout
-                log(f"[metric] sent {len(values)}: " + "  ".join(f"{k}={v:g}" for k, v in values.items()))
+                if not self.args.quiet:
+                    log(f"[metric] sent {len(values)}: " + "  ".join(f"{k}={v:g}" for k, v in values.items()))
             except grpc.RpcError as e:
                 log(f"[metric] send failed: {e.code().name}")
             self.stop.wait(max(0.0, self.args.interval - (time.time() - started)))
@@ -124,11 +147,12 @@ def _raise_interrupt(*_):
 def main():
     signal.signal(signal.SIGTERM, _raise_interrupt)   # `kill <pid>` tắt gọn như Ctrl+C
     ap = argparse.ArgumentParser(description="Lab 2 monitoring agent")
-    ap.add_argument("--server", default="localhost:50051", help="host:port của server")
+    ap.add_argument("--server", default=f"{IP_FEDORA}:50051", help="host:port của server (mặc định lấy IP_FEDORA trong lab/.env)")
     ap.add_argument("--interface", help="card mạng, mặc định lấy theo default route")
     ap.add_argument("--interval", type=float, default=5, help="chu kỳ gửi metric (giây)")
     ap.add_argument("--hostname", help="ghi đè hostname (để chạy nhiều agent trên 1 máy)")
     ap.add_argument("--cmd-timeout", type=float, default=15, help="thời gian tối đa của 1 lệnh")
+    ap.add_argument("--quiet", action="store_true", help="không in mỗi lần gửi metric")
     Agent(ap.parse_args()).run()
 
 

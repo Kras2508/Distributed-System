@@ -38,6 +38,7 @@ class Analysis:
         self.ids = itertools.count(1)
         self.run_id = time.strftime("%H%M%S")     # id lệnh không trùng giữa các lần chạy
         self.stop = threading.Event()
+        self.pending = {}                   # host -> batch đang gom để in 1 dòng
 
     # ------------------------------------------------------------ gửi lệnh
     def send_command(self, host, command, reason="manual"):
@@ -52,16 +53,43 @@ class Analysis:
         host, metric, value = d["hostname"], d["metric"], d["value"]
         with self.lock:
             self.latest.setdefault(host, {})[metric] = (value, d["time"])
-        tag = "  <-- ALERT" if metric.startswith("alert") else ""
-        if not self.args.quiet or tag:
+        is_alert = metric.startswith("alert")
+        if is_alert:
+            log(f"[ALERT] {host} {metric}={value:g}")
+        elif self.args.raw:
             log(f"[data] {time.strftime('%H:%M:%S', time.localtime(d['time']))} "
-                f"{host:<12} {metric:<12} {value:>10g}{tag}")
+                f"{host:<12} {metric:<12} {value:>10g}")
+        elif not self.args.quiet:
+            # Gom các bản ghi cùng (host, time) thành 1 dòng, in khi batch đó đã đủ (xem flush_loop)
+            with self.lock:
+                batch = self.pending.get(host)
+                if batch and batch["time"] != d["time"]:
+                    self._print_batch(host, self.pending.pop(host))
+                    batch = None
+                if batch is None:
+                    batch = self.pending[host] = {"time": d["time"], "items": {}}
+                batch["items"][metric] = value
+                batch["seen"] = time.time()
         # Phân tích tự động: CPU cao -> gửi lệnh chẩn đoán (tối đa 1 lần / cooldown)
         if self.args.cpu_alert and metric == "cpu" and value > self.args.cpu_alert:
             now = time.time()
             if now - self.last_alert.get(host, 0) > self.args.alert_cooldown:
                 self.last_alert[host] = now
                 self.send_command(host, self.args.alert_cmd, reason=f"auto: cpu={value:g}")
+
+    @staticmethod
+    def _print_batch(host, batch):
+        values = "  ".join(f"{k}={v:g}" for k, v in batch["items"].items())
+        log(f"[data] {host:<10} {values}")
+
+    def flush_loop(self):
+        """In batch của mỗi host khi đã 0.5s không có bản ghi mới của batch đó."""
+        while not self.stop.is_set():
+            time.sleep(0.5)
+            with self.lock:
+                ready = [h for h, b in self.pending.items() if time.time() - b["seen"] > 0.5]
+                for h in ready:
+                    self._print_batch(h, self.pending.pop(h))
 
     def on_result(self, r):
         output = (r.get("output") or "").rstrip()
@@ -143,7 +171,9 @@ def main():
     ap.add_argument("--result-topic", default="monitor-result")
     ap.add_argument("--group", default="analysis")
     ap.add_argument("--from-beginning", action="store_true", help="đọc lại dữ liệu cũ")
-    ap.add_argument("--quiet", action="store_true", help="chỉ in cảnh báo và kết quả lệnh")
+    ap.add_argument("--quiet", action="store_true",
+                    help="không in dữ liệu, chỉ in lệnh, kết quả và cảnh báo (xem dữ liệu bằng 'summary')")
+    ap.add_argument("--raw", action="store_true", help="in từng bản ghi (time, hostname, metric, value)")
     ap.add_argument("--cpu-alert", type=float, default=0, help="ngưỡng CPU để tự gửi lệnh (0 = tắt)")
     ap.add_argument("--alert-cmd", default="uptime", help="lệnh tự gửi khi CPU vượt ngưỡng")
     ap.add_argument("--alert-cooldown", type=float, default=60)
@@ -151,6 +181,7 @@ def main():
 
     app = Analysis(args)
     threading.Thread(target=app.consume_loop, daemon=True).start()
+    threading.Thread(target=app.flush_loop, daemon=True).start()
     try:
         app.console()
     except KeyboardInterrupt:

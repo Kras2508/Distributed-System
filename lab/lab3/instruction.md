@@ -59,7 +59,7 @@ kubectl exec -it etcd-0 -n etcd -- etcdctl lease list
 ```bash
 cd ~/Project/DS/lab/lab3 && source ../venv/bin/activate
 python server.py --etcd <IP_MASTER>:32379 [--port 50051] [--table-interval 20] [--quiet]
-python client.py --server <IP_MASTER>:50051 --etcd <IP_MASTER>:32379 [--ttl 6] [--hostname tên]
+python client.py --server <IP_MASTER>:50051 --etcd <IP_MASTER>:32379 [--ttl 10] [--hostname tên]
 ```
 
 Lệnh gõ trên terminal của server:
@@ -91,7 +91,7 @@ Ví dụ của PDF: `ETCD_HOST=<IP_MASTER> ETCD_PORT=32379 python examples/monit
 
 ### 5.2 Heartbeat (`heartbeat.py`)
 
-- Agent tạo lease TTL (mặc định 6 giây), `put` key `/monitor/heartbeat/<HOSTNAME>` gắn lease, rồi refresh mỗi TTL/2. Refresh ở TTL/2 để còn dư thời gian nếu một lần refresh bị chậm.
+- Agent tạo lease TTL (mặc định 10 giây; ban đầu là 6 nhưng VM worker quá tải bị khựng 6 giây gây báo DEAD nhầm), `put` key `/monitor/heartbeat/<HOSTNAME>` gắn lease, rồi refresh mỗi TTL/2. Refresh ở TTL/2 để còn dư thời gian nếu một lần refresh bị chậm.
 - Giá trị key là JSON gồm `status`, `ts`, cùng `interval` và `metrics` đang dùng, nên server hiển thị được agent đang chạy cấu hình nào.
 - **Agent chết thật** (`kill -9`, mất mạng): không ai refresh, sau TTL giây etcd xóa key, server nhận `DeleteEvent` và báo **DEAD**.
 - **Agent tắt bình thường** (Ctrl+C hoặc `kill`): `lease.revoke()`, key bị xóa **ngay**.
@@ -145,7 +145,7 @@ Ví dụ của PDF: `ETCD_HOST=<IP_MASTER> ETCD_PORT=32379 python examples/monit
 - [ ] `etcdctl member list` có member `started`
 - [ ] `etcdctl get --prefix /monitor/heartbeat/ --keys-only` có key của **mọi** agent. `etcdctl lease list` có lease
 - [ ] `status` thấy mọi node `alive`
-- [ ] `kill -9` một agent: khoảng 6 giây sau server báo `DEAD`. Bật lại thì server báo `ALIVE`
+- [ ] `kill -9` một agent: khoảng 10 giây sau server báo `DEAD`. Bật lại thì server báo `ALIVE`
 - [ ] Khởi động lại server khi agent đang chạy: server vẫn thấy đủ node
 - [ ] `config <host> {"interval": 3, ...}`: agent đổi chu kỳ **ngay**
 - [ ] Bớt metric: server chỉ còn nhận metric đó từ agent này, agent khác không đổi

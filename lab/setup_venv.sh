@@ -3,6 +3,7 @@
 #   bash setup_venv.sh            rồi mỗi terminal mới:  source venv/bin/activate
 set -e
 cd "$(dirname "$0")"
+if [ ! -f .env ]; then cp .env.example .env; echo "!! Đã tạo lab/.env từ mẫu, nhớ sửa IP_FEDORA / IP_WORKER"; fi
 PY=$(command -v python3.10 || true)
 if [ -z "$PY" ]; then
   echo "Chưa có python3.10. grpcio==1.48.2 (PDF ghim) chỉ chạy tới Python 3.10."

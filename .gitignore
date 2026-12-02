@@ -29,3 +29,6 @@ __pycache__/
 .idea/
 .DS_Store
 .claude/settings.local.json
+
+# Cấu hình riêng từng máy (mẫu: lab/.env.example)
+.env

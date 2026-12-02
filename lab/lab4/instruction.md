@@ -58,7 +58,7 @@ cd ~/Project/DS/lab/lab4 && source ../venv/bin/activate
 python server/server.py   --kafka kafka-0:9092,kafka-1:9092 [--quiet] [--cmd-max-age 60]
 python analysis/analysis.py --kafka kafka-0:9092,kafka-1:9092 [--cpu-alert 80 --alert-cmd uptime] [--quiet]
 # mỗi máy
-python agent/agent.py --server <IP_MASTER>:50051 --etcd <IP_MASTER>:32379 [--hostname tên] [--ttl 6]
+python agent/agent.py --server <IP_MASTER>:50051 --etcd <IP_MASTER>:32379 [--hostname tên] [--ttl 10]
 # đổi cấu hình
 python tools/etcd_config.py --etcd <IP_MASTER>:32379 put <host|*> configs/<file>.json
 python tools/etcd_config.py --etcd <IP_MASTER>:32379 list

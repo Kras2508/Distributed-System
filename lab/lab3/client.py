@@ -10,6 +10,7 @@ Ví dụ:
     python client.py --server localhost:50051 --etcd localhost:2379 --hostname test-a
 """
 import argparse
+import os
 import queue
 import signal
 import socket
@@ -24,6 +25,27 @@ import monitor_pb2 as pb
 import monitor_pb2_grpc as pb_grpc
 from config_store import ConfigStore, connect_etcd
 from heartbeat import Heartbeat
+
+
+def _env(key, default):
+    """Đọc biến từ môi trường, hoặc từ file .env gần nhất (lab/.env). Sửa IP ở đó cho mọi lab."""
+    if os.environ.get(key):
+        return os.environ[key]
+    d = os.path.dirname(os.path.abspath(__file__))
+    for _ in range(4):
+        path = os.path.join(d, ".env")
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    k, sep, v = line.strip().partition("=")
+                    if sep and k.strip() == key and v.strip():
+                        return v.strip().strip("'\"")
+            break
+        d = os.path.dirname(d)
+    return default
+
+
+IP_FEDORA = _env("IP_FEDORA", "localhost")
 
 CONFIG_PREFIX = "/monitor/config/"
 
@@ -70,8 +92,9 @@ class Agent:
             try:
                 if values:
                     self.stub.ReportMetrics(batch, timeout=5)
-                log(f"[metric] (interval={cfg['interval']}s) sent {len(values)}: "
-                    + "  ".join(f"{k}={v:g}" for k, v in values.items()))
+                if not self.args.quiet:
+                    log(f"[metric] (interval={cfg['interval']}s) sent {len(values)}: "
+                        + "  ".join(f"{k}={v:g}" for k, v in values.items()))
             except grpc.RpcError as e:
                 log(f"[metric] send failed: {e.code().name}")
             # Ngủ đến chu kỳ sau, nhưng thức dậy ngay nếu cấu hình đổi.
@@ -143,12 +166,14 @@ def _raise_interrupt(*_):
 def main():
     signal.signal(signal.SIGTERM, _raise_interrupt)   # `kill <pid>` tắt gọn như Ctrl+C
     ap = argparse.ArgumentParser(description="Lab 3 monitoring agent (gRPC + etcd)")
-    ap.add_argument("--server", default="localhost:50051", help="host:port của gRPC server")
-    ap.add_argument("--etcd", default="localhost:2379", help="host:port của etcd (NodePort: <IP_MASTER>:32379)")
+    ap.add_argument("--server", default=f"{IP_FEDORA}:50051", help="host:port của gRPC server (mặc định từ lab/.env)")
+    ap.add_argument("--etcd", default=f"{IP_FEDORA}:32379", help="host:port của etcd (mặc định NodePort trên IP_FEDORA)")
     ap.add_argument("--interface", help="card mạng, mặc định lấy theo default route")
     ap.add_argument("--hostname", help="ghi đè hostname (để chạy nhiều agent trên 1 máy)")
-    ap.add_argument("--ttl", type=int, default=6, help="TTL của heartbeat lease (giây)")
+    ap.add_argument("--ttl", type=int, default=15, help="TTL của heartbeat lease (giây)")
     ap.add_argument("--cmd-timeout", type=float, default=15)
+    ap.add_argument("--quiet", action="store_true",
+                    help="không in mỗi lần gửi metric; vẫn in config, heartbeat, lệnh và lỗi")
     Agent(ap.parse_args()).run()
 
 

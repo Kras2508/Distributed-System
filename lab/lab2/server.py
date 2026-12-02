@@ -70,9 +70,10 @@ class AgentRegistry:
 
 
 class MonitorServicer(pb_grpc.MonitorServicer):
-    def __init__(self, registry, raw=False):
+    def __init__(self, registry, raw=False, quiet=False):
         self.registry = registry
         self.raw = raw
+        self.quiet = quiet
         self.latest = {}                 # (hostname, metric) -> (time, value)
         self.latest_lock = threading.Lock()
 
@@ -82,7 +83,9 @@ class MonitorServicer(pb_grpc.MonitorServicer):
         with self.latest_lock:
             for m in request.metrics:
                 self.latest[(m.hostname, m.metric)] = (m.time, m.value)
-        if self.raw:
+        if self.quiet:
+            pass
+        elif self.raw:
             for m in request.metrics:
                 log(f"({m.time}, {m.hostname}, {m.metric}, {m.value})")
         else:
@@ -171,12 +174,13 @@ def main():
     ap = argparse.ArgumentParser(description="Lab 2 gRPC monitoring server")
     ap.add_argument("--port", type=int, default=50051)
     ap.add_argument("--raw", action="store_true", help="in từng bản ghi (time, hostname, metric, value)")
+    ap.add_argument("--quiet", action="store_true", help="không in metric, chỉ in kết nối và kết quả lệnh")
     args = ap.parse_args()
 
     registry = AgentRegistry()
     # Mỗi CommandStream giữ 1 thread suốt thời gian sống -> max_workers phải lớn hơn hẳn số agent.
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=32), options=SERVER_OPTIONS)
-    pb_grpc.add_MonitorServicer_to_server(MonitorServicer(registry, args.raw), server)
+    pb_grpc.add_MonitorServicer_to_server(MonitorServicer(registry, args.raw, args.quiet), server)
     if server.add_insecure_port(f"0.0.0.0:{args.port}") == 0:
         raise SystemExit(f"Không mở được cổng {args.port} (đang có tiến trình khác dùng?)")
     server.start()
