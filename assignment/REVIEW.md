@@ -34,50 +34,70 @@ Mức **Must-fix** chặn merge. Mức **Gợi ý** không chặn.
 - Đặt tên, tách hàm, log thiếu `nodeId/term/lamport`, comment thừa, hiệu năng không ảnh hưởng demo.
 - Docs (`docs/`, `report/`) chưa cập nhật theo thay đổi thiết kế.
 
-## Cách viết một lỗi (comment inline)
+## Comment review (một comment duy nhất ở cuối PR)
 
-Người nhận phải hiểu được **vì sao** sai và **tự sửa** được, không chỉ biết "chỗ này sai".
+Không comment inline. Mọi lỗi nằm trong một comment, đủ chi tiết để người nhận **hiểu vì sao sai** và
+**tự sửa** được. Mức độ: `🔴 Must-fix` (chặn merge), `🟡 Gợi ý` (không chặn).
 
 ````markdown
-**🔴 Must-fix — votedFor chưa fsync trước khi trả lời** (checklist #1, FR-M3-02)
+❌ Cần sửa        ← hoặc: ✅ OK — sẵn sàng merge
 
-**Vấn đề:** `handleRequestVote` gán `this.votedFor = c` rồi trả `granted: true` ngay, còn `meta.save()` chạy sau và không được `await`.
-
-**Kịch bản gây sai:** term 5, node 3 bầu cho node 1 → trả lời → crash trước khi ghi đĩa → khởi động lại với `votedFor = null` → node 2 xin phiếu term 5 → node 3 bầu tiếp. Node 1 và node 2 cùng có 3/5 phiếu trong term 5 → **hai GM** (split-brain, P4).
-
-**Vì sao sai:** an toàn của bầu cử dựa vào "mỗi node một phiếu mỗi term"; phiếu chỉ còn giá trị qua crash nếu đã nằm trên đĩa (giả định A1, Ch9).
-
-**Cách sửa:**
-```suggestion
-    this.votedFor = args.candidateId;
-    await this.meta.save();          // fsync trước khi trả lời
-    this.timer.reset();
-    return { granted: true };
-```
-
-**Test nên thêm:** UT-M3-03 — mock `fs`, khẳng định `fsync` được gọi trước khi promise của reply resolve.
-````
-
-Mức độ: `🔴 Must-fix` (chặn merge), `🟡 Gợi ý` (không chặn). Mỗi comment chỉ một lỗi.
-
-## Comment tổng kết (một comment cho cả PR)
-
-```markdown
-❌ Cần sửa   (hoặc: ✅ OK — sẵn sàng merge)
-
-@tác-giả PR này làm <task, tóm tắt 1–2 câu>.
+@tác-giả PR này làm <task, tóm tắt 1–2 câu>. Reviewer: <tier> (opus/sonnet/haiku).
 
 | # | Mức | File:dòng | Lỗi | Hậu quả nếu không sửa |
 |---|---|---|---|---|
-| 1 | 🔴 | src/cluster/consensus.ts:88 | votedFor chưa fsync | 2 GM cùng term |
+| 1 | 🔴 | assignment/src/cluster/consensus.ts:88 | votedFor chưa fsync | 2 GM cùng term |
 | 2 | 🟡 | ... | ... | ... |
 
 **CI:** xanh / đỏ (nếu đỏ: nguyên nhân + cách sửa).
 
-**Thứ tự sửa đề xuất:** 1 → 2 → chạy `npm test`.
+---
 
-**Đã kiểm:** checklist #1–8, 17–20 (các mục khác không liên quan PR này).
+### 1. 🔴 votedFor chưa fsync trước khi trả lời — `assignment/src/cluster/consensus.ts:88`
+*(checklist #1, FR-M3-02, Ch9)*
+
+**Vấn đề:** `handleRequestVote` gán `this.votedFor = c` rồi trả `granted: true` ngay; `meta.save()` không được `await`.
+
+**Kịch bản gây sai:** term 5, node 3 bầu cho node 1 → trả lời → crash trước khi ghi đĩa → khởi động lại với
+`votedFor = null` → node 2 xin phiếu term 5 → node 3 bầu tiếp → node 1 và node 2 cùng có 3/5 phiếu → **hai GM**.
+
+**Vì sao sai:** an toàn của bầu cử dựa vào "mỗi node một phiếu mỗi term"; phiếu chỉ còn giá trị qua crash
+nếu đã nằm trên đĩa (giả định A1).
+
+**Cách sửa:**
+```ts
+this.votedFor = args.candidateId;
+await this.meta.save();          // fsync trước khi trả lời
+this.timer.reset();
+return { granted: true };
 ```
+
+**Test nên thêm:** UT-M3-03 — mock `fs`, khẳng định `fsync` được gọi trước khi reply resolve.
+
+### 2. 🟡 ...
+
+---
+
+**Thứ tự sửa đề xuất:** 1 → 2 → chạy `npm test`.
+**Đã kiểm:** checklist #1–8, 17–20 (các mục khác không liên quan PR này).
+````
+
+Gợi ý 🟡 có thể viết ngắn (2–3 dòng); lỗi 🔴 phải đủ 5 mục.
+
+## Chọn model reviewer (tiết kiệm quota)
+
+Workflow tự chọn theo file thay đổi, có thể ghi đè bằng label trên PR:
+
+| PR đụng tới | Model | Giới hạn lượt | Lý do |
+|---|---|---|---|
+| `src/transport`, `src/cluster`, `src/replication`, `src/shared` | Opus | 40 | Lỗi ở đây là split-brain, mất dữ liệu; cần suy luận kỹ |
+| `src/` còn lại, `test/`, `scripts/`, package/tsconfig/Docker | Sonnet | 25 | Luật game, gateway, công cụ: đủ tốt, rẻ hơn nhiều |
+| Chỉ `docs/`, `report/`, `tasks/`, `*.md` | Haiku | 12 | Kiểm mâu thuẫn, link, ID; rất rẻ |
+| Label `review:opus` / `review:sonnet` / `review:haiku` | theo label | | Ép model khi cần |
+| Label `review:skip` | không chạy | | PR vặt (sửa chữ, đổi tên) |
+
+Mẹo tiết kiệm: mở PR ở chế độ **Draft** khi còn đang làm (Draft không bị review), chỉ bấm
+"Ready for review" khi xong; gom nhiều commit nhỏ rồi push một lần, vì mỗi lần push là một lượt review.
 
 ## Chương lý thuyết để trích dẫn (theo slide môn học)
 

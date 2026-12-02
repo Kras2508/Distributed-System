@@ -5,9 +5,9 @@ feature branch (qb/..., kr/...) ──PR──► dev ──PR (chỉ Kras)─�
                                         │
    GitHub Actions trên mỗi PR ◄─────────┘
    ├─ WolfNet CI (job "test"): npm ci, typecheck, test   → bắt buộc xanh mới merge vào dev
-   └─ Claude PR Review (job "review"): đọc diff theo REVIEW.md
-         ├─ comment inline từng lỗi: vấn đề, kịch bản gây sai, vì sao, cách sửa (có code), test nên thêm
-         └─ 1 comment tổng kết: "✅ OK — sẵn sàng merge" | "❌ Cần sửa" (+ @tác giả)
+   └─ Claude PR Review (job "review"): chọn model theo file (Opus lõi / Sonnet code / Haiku docs),
+         đọc diff theo REVIEW.md, đăng ĐÚNG MỘT comment ở cuối PR:
+         "✅ OK — sẵn sàng merge" | "❌ Cần sửa" (+ @tác giả) + bảng lỗi + phân tích chi tiết từng lỗi
 ❌ → tác giả sửa, push thêm commit vào cùng branch → CI + Claude chạy lại
 ✅ + CI xanh → Kras đọc lại, merge vào dev. Gom đủ tính năng → Kras mở PR dev → main và merge.
 ```
@@ -67,6 +67,12 @@ gh pr create --base dev --title "[QB-05] Bầu GM theo term" --body "Task QB-05.
 - Kras merge vào `dev` khi: Claude ✅, CI xanh, và đã tự đọc qua. Dùng "Squash and merge".
 - Lên `main` (trước mốc demo/nộp): `gh pr create --base main --head dev --title "Release: ..."`, Kras merge.
 - File workflow phải **giống hệt** bản trên `main` thì Claude mới chạy; sửa workflow thì Kras push lên `main` rồi `dev`.
+
+## Tiết kiệm quota
+- Model tự chọn theo file thay đổi; bảng và label ghi đè ở [REVIEW.md](../REVIEW.md#chọn-model-reviewer-tiết-kiệm-quota).
+- Đang làm dở → mở PR **Draft** (không bị review). Xong mới bấm "Ready for review".
+- Gom commit rồi push một lần: mỗi lần push = một lượt review. Push liên tiếp thì lượt cũ tự bị huỷ.
+- PR vặt (sửa chữ, đổi tên): gắn label `review:skip`.
 
 ## Giới hạn
 - Claude chỉ comment; nó không approve, không merge, không push code.

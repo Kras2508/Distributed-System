@@ -1,9 +1,15 @@
 # Claude tự review mọi PR vào dev hoặc main đụng tới assignment/.
-# Kết quả: comment inline ở dòng có lỗi + một comment tổng kết mở đầu bằng
-#   "✅ OK — sẵn sàng merge"  hoặc  "❌ Cần sửa".
+# Kết quả: ĐÚNG MỘT comment ở cuối PR, mở đầu bằng "✅ OK — sẵn sàng merge" hoặc "❌ Cần sửa",
+# trong đó phân tích chi tiết từng lỗi. Không comment inline, không tạo review.
 # Claude KHÔNG approve và KHÔNG merge; người merge là Kras.
-# Cần: Claude GitHub App đã cài cho repo + secret CLAUDE_CODE_OAUTH_TOKEN
-# (hoặc đổi sang anthropic_api_key + secret ANTHROPIC_API_KEY). Xem assignment/tasks/claude-review.md.
+#
+# Chọn model theo file thay đổi để tiết kiệm quota (bước "route"):
+#   lõi consensus  src/{transport,cluster,replication,shared}/  → Opus   (khó, sai là split-brain)
+#   code còn lại   src/, test/, scripts/, cấu hình build         → Sonnet
+#   chỉ tài liệu   docs/, report/, tasks/, *.md                  → Haiku
+# Ghi đè bằng label trên PR: review:opus | review:sonnet | review:haiku | review:skip
+#
+# Cần: Claude GitHub App đã cài cho repo + secret CLAUDE_CODE_OAUTH_TOKEN. Xem assignment/tasks/claude-review.md.
 name: Claude PR Review
 on:
   pull_request:
@@ -24,42 +30,77 @@ jobs:
       actions: read
       id-token: write
     steps:
+      - name: Choose model from changed files
+        id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
+        run: |
+          files=$(gh pr diff "$PR" --repo "$REPO" --name-only)
+          lines=$(gh pr diff "$PR" --repo "$REPO" | grep -cE '^[+-][^+-]' || true)
+          echo "Changed files:"; echo "$files"; echo "Changed lines: $lines"
+
+          if echo "$files" | grep -qE '^assignment/src/(transport|cluster|replication|shared)/'; then
+            tier=opus
+          elif echo "$files" | grep -qE '^assignment/(src|test|scripts)/|^assignment/(package(-lock)?|tsconfig)\.json$|^assignment/(Dockerfile|docker-compose\.yml)$'; then
+            tier=sonnet
+          else
+            tier=haiku
+          fi
+          for l in $LABELS; do
+            case "$l" in review:opus|review:sonnet|review:haiku|review:skip) tier=${l#review:} ;; esac
+          done
+
+          case "$tier" in
+            opus)   model=opus;     turns=40 ;;
+            sonnet) model=sonnet; turns=25 ;;
+            haiku)  model=haiku;   turns=12 ;;
+            skip)   model=;                  turns=0 ;;
+          esac
+          echo "tier=$tier model=$model max_turns=$turns"
+          { echo "tier=$tier"; echo "model=$model"; echo "turns=$turns"; } >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v6
+        if: steps.route.outputs.tier != 'skip'
         with:
           fetch-depth: 1
+
       - uses: anthropics/claude-code-action@v1
+        if: steps.route.outputs.tier != 'skip'
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          additional_permissions: |
+            actions: read
           prompt: |
             REPO: ${{ github.repository }}
             PR NUMBER: ${{ github.event.pull_request.number }}
             PR AUTHOR: ${{ github.event.pull_request.user.login }}
+            REVIEW TIER: ${{ steps.route.outputs.tier }}
 
             Bạn là reviewer của đồ án WolfNet (thư mục assignment/). Nhánh PR đã được checkout.
-            Trước khi review, đọc assignment/REVIEW.md (checklist bắt buộc) và file task liên quan
-            trong assignment/tasks/ (ID task thường nằm trong tên branch hoặc tiêu đề PR).
-
-            Người đọc review là sinh viên đang học; mục tiêu là để họ HIỂU lỗi và tự sửa được.
+            Đọc assignment/REVIEW.md (checklist + mẫu comment) và file task liên quan trong
+            assignment/tasks/ (ID task thường nằm trong tên branch hoặc tiêu đề PR).
+            Người đọc là sinh viên đang học: mục tiêu là để họ HIỂU lỗi và tự sửa được.
 
             Việc cần làm:
-            1. `gh pr view`, `gh pr diff` để hiểu thay đổi; mcp__github_ci__get_ci_status để xem CI.
-               Đọc thêm code xung quanh (Read/Grep) khi cần để chắc chắn lỗi là thật.
+            1. `gh pr view` và `gh pr diff` để hiểu thay đổi; mcp__github_ci__get_ci_status để xem CI.
+               Chỉ đọc thêm code xung quanh (Read/Grep) khi cần để chắc lỗi là thật; đừng đọc cả repo.
             2. Kiểm tra theo assignment/REVIEW.md. Chỉ báo vấn đề có thật, có căn cứ trong code.
-            3. Với MỖI lỗi, comment inline đúng dòng bằng
-               mcp__github_inline_comment__create_inline_comment (confirmed: true), theo đúng mẫu
-               "Cách viết một lỗi" trong assignment/REVIEW.md: mức độ, vấn đề, kịch bản gây sai cụ thể
-               (trạng thái/đầu vào → kết quả sai), vì sao sai (mục checklist, FR, ADR, chương lý thuyết),
-               cách sửa kèm đoạn code (dùng khối ```suggestion khi sửa gọn trong vài dòng), và test nên thêm.
-            4. Nếu CI đỏ: đọc log bằng mcp__github_ci__get_workflow_run_details và
-               mcp__github_ci__download_job_log, giải thích nguyên nhân và cách sửa
-               trong comment tổng kết.
-            5. Cuối cùng đăng ĐÚNG MỘT comment tổng kết bằng `gh pr comment`, tiếng Việt, theo mẫu
-               "Comment tổng kết" trong assignment/REVIEW.md. Dòng đầu tiên phải là
-               "✅ OK — sẵn sàng merge" (không có Must-fix và CI xanh) hoặc "❌ Cần sửa".
+               Với REVIEW TIER = haiku (chỉ tài liệu): kiểm tra nội dung có mâu thuẫn với thiết kế,
+               link hỏng, số liệu/ID sai; không soi văn phong.
+            3. Nếu CI đỏ: đọc log bằng mcp__github_ci__get_workflow_run_details và
+               mcp__github_ci__download_job_log, giải thích nguyên nhân và cách sửa.
+            4. Đăng ĐÚNG MỘT comment bằng `gh pr comment` (tiếng Việt), theo mẫu "Comment review"
+               trong assignment/REVIEW.md: dòng đầu là "✅ OK — sẵn sàng merge" (không có Must-fix
+               và CI xanh) hoặc "❌ Cần sửa"; sau đó bảng tóm tắt; sau đó phân tích CHI TIẾT từng lỗi
+               (vấn đề, kịch bản gây sai, vì sao sai, cách sửa có code, test nên thêm).
                Khi "❌ Cần sửa", nhắc @${{ github.event.pull_request.user.login }}.
-            Không approve, không request changes, không push code, không merge.
-          additional_permissions: |
-            actions: read
+            KHÔNG comment inline, KHÔNG tạo review, không approve, không push code, không merge.
           claude_args: |
-            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),mcp__github_ci__get_ci_status,mcp__github_ci__get_workflow_run_details,mcp__github_ci__download_job_log,Read,Grep,Glob"
+            --model ${{ steps.route.outputs.model }}
+            --max-turns ${{ steps.route.outputs.turns }}
+            --allowedTools "Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),mcp__github_ci__get_ci_status,mcp__github_ci__get_workflow_run_details,mcp__github_ci__download_job_log,Read,Grep,Glob"
+            --disallowedTools "mcp__github_inline_comment__create_inline_comment"
