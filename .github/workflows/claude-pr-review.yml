@@ -1,4 +1,4 @@
-# Claude tự review mọi PR vào main đụng tới assignment/.
+# Claude tự review mọi PR vào dev hoặc main đụng tới assignment/.
 # Kết quả: comment inline ở dòng có lỗi + một comment tổng kết mở đầu bằng
 #   "✅ OK — sẵn sàng merge"  hoặc  "❌ Cần sửa".
 # Claude KHÔNG approve và KHÔNG merge; người merge là Kras.
@@ -8,6 +8,7 @@ name: Claude PR Review
 on:
   pull_request:
     types: [opened, synchronize, ready_for_review, reopened]
+    branches: [dev, main]
     paths: ["assignment/**"]
 concurrency:
   group: claude-review-${{ github.event.pull_request.number }}
