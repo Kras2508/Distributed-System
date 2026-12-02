@@ -79,6 +79,8 @@ Chỉ sửa file của mình. Cần đổi file của người kia → nhắn tr
 
 Chỉ còn **một** điểm thật sự phải gặp nhau: ngày 6/12 chạy CT-08 trên `RaftActionLog` (mốc M2).
 
+**Subtask:** mỗi task trong `qbao.md`/`kras.md` đã chia thành subtask 1–3 giờ (ví dụ `QB-05b`, `KR-02e`), mỗi subtask một PR, một branch (`qb/05b-request-vote`), có test riêng. Tổng khoảng 38 subtask Qbao, 40 subtask Kras. Subtask của cùng một task làm tuần tự (cùng file, cùng người nên không conflict); tick ☐ khi PR merge.
+
 **Tránh conflict khi làm:** mỗi sáng `git fetch && git rebase origin/dev` trên branch của mình; PR nhỏ (≤ 1 task,
 lý tưởng < 300 dòng); merge vào `dev` trong ngày, không để branch sống quá 2 ngày.
 
