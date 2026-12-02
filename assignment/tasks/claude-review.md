@@ -5,7 +5,7 @@ feature branch (qb/..., kr/...) ──PR──► dev ──PR (chỉ Kras)─�
                                         │
    GitHub Actions trên mỗi PR ◄─────────┘
    ├─ WolfNet CI (job "test"): npm ci, typecheck, test   → bắt buộc xanh mới merge vào dev
-   └─ Claude PR Review (job "review"): chọn model theo file (Opus lõi / Sonnet code / Haiku docs),
+   └─ Claude PR Review (job "review"): chọn model theo file (Opus lõi consensus / Sonnet code > 80 dòng / Haiku còn lại),
          đọc diff theo REVIEW.md, đăng ĐÚNG MỘT comment ở cuối PR:
          "✅ OK — sẵn sàng merge" | "❌ Cần sửa" (+ @tác giả) + bảng lỗi + phân tích chi tiết từng lỗi
 ❌ → tác giả sửa, push thêm commit vào cùng branch → CI + Claude chạy lại

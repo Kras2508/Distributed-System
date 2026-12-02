@@ -42,7 +42,9 @@ Không comment inline. Mọi lỗi nằm trong một comment, đủ chi tiết �
 ````markdown
 ❌ Cần sửa        ← hoặc: ✅ OK — sẵn sàng merge
 
-@tác-giả PR này làm <task, tóm tắt 1–2 câu>. Reviewer: <tier> (opus/sonnet/haiku).
+🤖 Reviewer: **Claude Haiku** · 37 dòng thay đổi
+
+@tác-giả PR này làm <task, tóm tắt 1–2 câu>.
 
 | # | Mức | File:dòng | Lỗi | Hậu quả nếu không sửa |
 |---|---|---|---|---|
@@ -80,6 +82,8 @@ return { granted: true };
 
 **Thứ tự sửa đề xuất:** 1 → 2 → chạy `npm test`.
 **Đã kiểm:** checklist #1–8, 17–20 (các mục khác không liên quan PR này).
+
+_Reviewed by Claude Haiku — model chọn tự động theo file thay đổi (assignment/REVIEW.md)._
 ````
 
 Gợi ý 🟡 có thể viết ngắn (2–3 dòng); lỗi 🔴 phải đủ 5 mục.
@@ -91,8 +95,8 @@ Workflow tự chọn theo file thay đổi, có thể ghi đè bằng label trê
 | PR đụng tới | Model | Giới hạn lượt | Lý do |
 |---|---|---|---|
 | `src/transport`, `src/cluster`, `src/replication`, `src/shared` | Opus | 40 | Lỗi ở đây là split-brain, mất dữ liệu; cần suy luận kỹ |
-| `src/` còn lại, `test/`, `scripts/`, package/tsconfig/Docker | Sonnet | 25 | Luật game, gateway, công cụ: đủ tốt, rẻ hơn nhiều |
-| Chỉ `docs/`, `report/`, `tasks/`, `*.md` | Haiku | 12 | Kiểm mâu thuẫn, link, ID; rất rẻ |
+| `src/` khác (game, gateway, admin, clock, stats) và **> 80 dòng** đổi | Sonnet | 25 | Thay đổi lớn, nhiều tương tác |
+| `src/` khác **≤ 80 dòng**, hoặc chỉ `test/`, `scripts/`, cấu hình, `docs/`, `report/`, `tasks/` | Haiku | 15 | Rẻ nhất; đủ để bắt lỗi theo checklist trên thay đổi nhỏ |
 | Label `review:opus` / `review:sonnet` / `review:haiku` | theo label | | Ép model khi cần |
 | Label `review:skip` | không chạy | | PR vặt (sửa chữ, đổi tên) |
 

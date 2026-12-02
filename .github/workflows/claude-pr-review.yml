@@ -3,10 +3,10 @@
 # trong đó phân tích chi tiết từng lỗi. Không comment inline, không tạo review.
 # Claude KHÔNG approve và KHÔNG merge; người merge là Kras.
 #
-# Chọn model theo file thay đổi để tiết kiệm quota (bước "route"):
-#   lõi consensus  src/{transport,cluster,replication,shared}/  → Opus   (khó, sai là split-brain)
-#   code còn lại   src/, test/, scripts/, cấu hình build         → Sonnet
-#   chỉ tài liệu   docs/, report/, tasks/, *.md                  → Haiku
+# Chọn model theo file thay đổi để tiết kiệm quota (bước "route"), ưu tiên Haiku khi đủ dùng:
+#   lõi consensus  src/{transport,cluster,replication,shared}/        → Opus   (sai là split-brain)
+#   code khác      src/{game,gateway,admin,clock,stats}, src/main.ts  → Sonnet nếu > 80 dòng đổi, ngược lại Haiku
+#   phần còn lại   test/, scripts/, cấu hình, docs/, report/, tasks/  → Haiku
 # Ghi đè bằng label trên PR: review:opus | review:sonnet | review:haiku | review:skip
 #
 # Cần: Claude GitHub App đã cài cho repo + secret CLAUDE_CODE_OAUTH_TOKEN. Xem assignment/tasks/claude-review.md.
@@ -44,7 +44,7 @@ jobs:
 
           if echo "$files" | grep -qE '^assignment/src/(transport|cluster|replication|shared)/'; then
             tier=opus
-          elif echo "$files" | grep -qE '^assignment/(src|test|scripts)/|^assignment/(package(-lock)?|tsconfig)\.json$|^assignment/(Dockerfile|docker-compose\.yml)$'; then
+          elif echo "$files" | grep -qE '^assignment/src/' && [ "$lines" -gt 80 ]; then
             tier=sonnet
           else
             tier=haiku
@@ -54,13 +54,13 @@ jobs:
           done
 
           case "$tier" in
-            opus)   model=opus;     turns=40 ;;
-            sonnet) model=sonnet; turns=25 ;;
-            haiku)  model=haiku;   turns=12 ;;
-            skip)   model=;                  turns=0 ;;
+            opus)   model=opus;   name="Claude Opus";   turns=40 ;;
+            sonnet) model=sonnet; name="Claude Sonnet"; turns=25 ;;
+            haiku)  model=haiku;  name="Claude Haiku";  turns=15 ;;
+            skip)   model=;       name=;                turns=0 ;;
           esac
           echo "tier=$tier model=$model max_turns=$turns"
-          { echo "tier=$tier"; echo "model=$model"; echo "turns=$turns"; } >> "$GITHUB_OUTPUT"
+          { echo "tier=$tier"; echo "model=$model"; echo "name=$name"; echo "turns=$turns"; echo "lines=$lines"; } >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v6
         if: steps.route.outputs.tier != 'skip'
@@ -79,6 +79,8 @@ jobs:
             PR NUMBER: ${{ github.event.pull_request.number }}
             PR AUTHOR: ${{ github.event.pull_request.user.login }}
             REVIEW TIER: ${{ steps.route.outputs.tier }}
+            REVIEWER MODEL: ${{ steps.route.outputs.name }}
+            CHANGED LINES: ${{ steps.route.outputs.lines }}
 
             Bạn là reviewer của đồ án WolfNet (thư mục assignment/). Nhánh PR đã được checkout.
             Đọc assignment/REVIEW.md (checklist + mẫu comment) và file task liên quan trong
@@ -98,6 +100,10 @@ jobs:
                và CI xanh) hoặc "❌ Cần sửa"; sau đó bảng tóm tắt; sau đó phân tích CHI TIẾT từng lỗi
                (vấn đề, kịch bản gây sai, vì sao sai, cách sửa có code, test nên thêm).
                Khi "❌ Cần sửa", nhắc @${{ github.event.pull_request.user.login }}.
+               Dòng thứ hai của comment phải đúng nguyên văn:
+               "🤖 Reviewer: **${{ steps.route.outputs.name }}** · ${{ steps.route.outputs.lines }} dòng thay đổi"
+               và dòng cuối cùng của comment phải đúng nguyên văn:
+               "_Reviewed by ${{ steps.route.outputs.name }} — model chọn tự động theo file thay đổi (assignment/REVIEW.md)._"
             KHÔNG comment inline, KHÔNG tạo review, không approve, không push code, không merge.
           claude_args: |
             --model ${{ steps.route.outputs.model }}
