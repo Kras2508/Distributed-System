@@ -1,16 +1,26 @@
 # Quy trình PR + Claude tự review
 
 ```
-Qbao/Kras: branch qb/05-election ──push──► mở PR vào main
-                                            │
-           GitHub Actions ◄─────────────────┘
-           ├─ WolfNet CI: npm ci, typecheck, test        (tab Checks)
-           └─ Claude PR Review: đọc diff theo REVIEW.md
-                 ├─ comment inline ở dòng có lỗi
-                 └─ 1 comment tổng kết: "✅ OK — sẵn sàng merge" | "❌ Cần sửa" (+ @tác giả)
-❌ → tác giả sửa, push thêm commit → Claude review lại tự động
-✅ + CI xanh → Kras đọc lại và bấm Merge
+feature branch (qb/..., kr/...) ──PR──► dev ──PR (chỉ Kras)──► main
+                                        │
+   GitHub Actions trên mỗi PR ◄─────────┘
+   ├─ WolfNet CI (job "test"): npm ci, typecheck, test   → bắt buộc xanh mới merge vào dev
+   └─ Claude PR Review (job "review"): đọc diff theo REVIEW.md
+         ├─ comment inline từng lỗi: vấn đề, kịch bản gây sai, vì sao, cách sửa (có code), test nên thêm
+         └─ 1 comment tổng kết: "✅ OK — sẵn sàng merge" | "❌ Cần sửa" (+ @tác giả)
+❌ → tác giả sửa, push thêm commit vào cùng branch → CI + Claude chạy lại
+✅ + CI xanh → Kras đọc lại, merge vào dev. Gom đủ tính năng → Kras mở PR dev → main và merge.
 ```
+
+## Quyền trên nhánh (ruleset của repo, đã bật)
+
+| Nhánh | Qbao (write) | Kras (admin) |
+|---|---|---|
+| `main` | Không push, không merge, không xoá | Toàn quyền (bypass) |
+| `dev` | Chỉ **tạo PR**; không push thẳng, không merge, không xoá | Merge PR (CI phải xanh), bypass khi cần |
+| `qb/*`, `kr/*`, ... | Push tự do | Push tự do |
+
+Xem/sửa: Settings → Rules → Rulesets (`main: only admin can update`, `dev: PR only, CI green, admin merges`).
 
 Workflow: [.github/workflows/claude-pr-review.yml](../../.github/workflows/claude-pr-review.yml),
 checklist: [REVIEW.md](../REVIEW.md), CI: [.github/workflows/wolfnet-ci.yml](../../.github/workflows/wolfnet-ci.yml).
@@ -32,32 +42,31 @@ checklist: [REVIEW.md](../REVIEW.md), CI: [.github/workflows/wolfnet-ci.yml](../
    `claude_code_oauth_token` thành dòng `anthropic_api_key` đang comment sẵn.
    (Cách tắt: chạy `/install-github-app` trong Claude Code, nó làm bước 1–2 và mở PR tạo workflow —
    nếu dùng cách này, giữ workflow của repo này và xoá file workflow trùng nó tạo ra.)
-3. **Mời Qbao làm collaborator** (quyền Write), để Qbao push branch thẳng vào repo:
-   ```bash
-   gh api -X PUT repos/Kras2508/Distributed-System/collaborators/<github-username-của-Qbao> -f permission=push
-   ```
-   Không dùng fork: workflow mặc định bỏ qua PR từ fork và PR từ fork không có secret.
-4. **Bảo vệ nhánh main** (khuyên dùng): Settings → Branches → Add rule cho `main` →
-   "Require a pull request before merging" + "Require status checks to pass" (chọn `test` của WolfNet CI).
-   Repo private trên gói Free có thể không bật được rule này; khi đó cả nhóm tự giữ quy ước không push thẳng vào main.
+3. Qbao (`qbao-915`) đã là collaborator quyền Write — push branch thẳng vào repo, **không dùng fork**
+   (workflow bỏ qua PR từ fork và PR từ fork không có secret).
+4. **Tắt Copilot auto-review** nếu không muốn nó review song song với Claude: trang cài đặt Copilot của
+   tài khoản (github.com/settings/copilot) → tắt mục tự động review pull request. Nếu không tắt, Copilot
+   vẫn comment (và có thể báo hết quota) nhưng không ảnh hưởng Claude.
 
 ## Mỗi lần làm task (cả hai người)
 
 ```bash
-git switch main && git pull
-git switch -c qb/05-election          # hoặc kr/03-night-resolver
+git switch dev && git pull
+git switch -c qb/05-election          # hoặc kr/03-night-resolver — luôn tách từ dev
 # ... code + test ...
 cd assignment && npm run typecheck && npm test
 git add -A && git commit -m "feat(m3): vote once per term [QB-05]"
 git push -u origin qb/05-election
-gh pr create --base main --title "[QB-05] Bầu GM theo term" --body "Task QB-05. FR M3-01..05. Test: UT-M3-01, CT-01, CT-03."
+gh pr create --base dev --title "[QB-05] Bầu GM theo term" --body "Task QB-05. FR M3-01..05. Test: UT-M3-01, CT-01, CT-03."
 ```
 
 - Sau 2–5 phút, Claude comment trên PR. GitHub tự gửi thông báo cho tác giả PR.
 - Bị "❌ Cần sửa": sửa và `git push` thêm commit vào cùng branch, Claude tự review lại.
 - Muốn hỏi Claude thêm trên PR: cần thêm workflow `@claude` (chạy `/install-github-app` sẽ tạo `claude.yml`).
 - PR nháp (Draft) không bị review; bấm "Ready for review" khi xong.
-- Kras merge khi: Claude ✅, CI xanh, và đã tự đọc qua. Dùng "Squash and merge".
+- Kras merge vào `dev` khi: Claude ✅, CI xanh, và đã tự đọc qua. Dùng "Squash and merge".
+- Lên `main` (trước mốc demo/nộp): `gh pr create --base main --head dev --title "Release: ..."`, Kras merge.
+- File workflow phải **giống hệt** bản trên `main` thì Claude mới chạy; sửa workflow thì Kras push lên `main` rồi `dev`.
 
 ## Giới hạn
 - Claude chỉ comment; nó không approve, không merge, không push code.

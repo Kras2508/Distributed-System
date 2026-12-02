@@ -1,13 +1,14 @@
 # Quy trình làm việc
 
 ## Branch và commit
-- `main` luôn chạy được (`npm test` xanh). Không push thẳng vào `main` trừ sửa docs/tasks.
-- Branch: `qb/<id>-<tên>` (Qbao), `kr/<id>-<tên>` (Kras), `chore/<tên>` cho việc chung.
+- Nhánh: `main` (bản ổn định, chỉ Kras merge) ← `dev` (tích hợp, chỉ nhận PR) ← nhánh tính năng.
+- Nhánh tính năng tách từ `dev`: `qb/<id>-<tên>` (Qbao), `kr/<id>-<tên>` (Kras), `chore/<tên>` cho việc chung.
+- Quyền được ép bằng ruleset của repo; chi tiết ở [tasks/claude-review.md](tasks/claude-review.md).
 - Commit theo Conventional Commits, ghi task ID: `feat(m3): vote-once per term [QB-05]`, `test(m7): night actions commute [KR-03]`.
 
 ## Pull request
-- Một PR = một task (hoặc nửa task nếu lớn). Mô tả: task ID, FR liên quan, cách test.
-- Người kia review trong 12 giờ. Review tập trung vào: có vi phạm bất biến safety không, có test không.
+- PR vào `dev`. Một PR = một task (hoặc nửa task nếu lớn). Mô tả: task ID, FR liên quan, cách test.
+- Claude tự review theo [REVIEW.md](REVIEW.md); người kia đọc thêm trong 12 giờ. Kras merge.
 - Đổi file hợp đồng (xem tasks/README.md) → PR riêng, cả hai approve.
 
 ## Code

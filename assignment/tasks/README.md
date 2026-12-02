@@ -85,7 +85,7 @@ gantt
 ## Nhịp làm việc
 
 - **Sync 15 phút mỗi tối (21:00):** xong gì / mai làm gì / đang chặn bởi gì. Ghi 3 dòng vào [log.md](log.md).
-- **Mọi thay đổi code qua PR vào `main`.** Claude tự review theo [REVIEW.md](../REVIEW.md), Kras merge — xem [claude-review.md](claude-review.md).
+- **Mọi thay đổi code qua PR vào `dev`.** Claude tự review theo [REVIEW.md](../REVIEW.md), Kras merge — xem [claude-review.md](claude-review.md).
 - **PR nhỏ, review chéo trong 12 giờ.** Không ai merge PR của chính mình vào `main` (trừ sửa docs).
 - **Definition of Done cho mọi task:** code + unit test xanh + cập nhật docs nếu đổi thiết kế + PR được người kia approve.
 - **Hiểu phần của nhau:** mỗi người tự đọc PR của người kia đủ để trả lời câu hỏi bảo vệ về phần đó.
