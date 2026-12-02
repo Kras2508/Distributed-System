@@ -2,7 +2,7 @@
  * Envelope chung cho mọi message giữa node (docs/08-protocol.md §8.1).
  * HỢP ĐỒNG — owner: Qbao. Đổi file này cần PR riêng, cả hai approve.
  */
-import type { LogEntry, ProposedEntry } from './action-log.port';
+import type { LogEntry, ProposedEntry } from '../ports/action-log.port';
 
 export type NodeId = number;
 

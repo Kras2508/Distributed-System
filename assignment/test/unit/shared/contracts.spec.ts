@@ -1,4 +1,4 @@
-import { ENTRY_TYPES } from '../../../src/shared/entries';
+import { ENTRY_TYPES } from '../../../src/shared/types/entries';
 
 describe('UT-CONTRACT hợp đồng entries.ts', () => {
   it('UT-CONTRACT-01 liệt kê đủ loại entry trong docs/05', () => {

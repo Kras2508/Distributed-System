@@ -55,7 +55,7 @@ src/
 config/cluster.json   # 5 node: id, host, wsPort 300x, rpcPort 400x, adminPort 500x
 ```
 
-Hai người gặp nhau ở **một interface duy nhất**: [src/shared/action-log.port.ts](src/shared/action-log.port.ts).
+Hai người gặp nhau ở **một interface duy nhất**: [src/shared/ports/action-log.port.ts](src/shared/ports/action-log.port.ts).
 
 ## Chạy (khi đã có code)
 

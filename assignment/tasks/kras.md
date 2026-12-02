@@ -19,7 +19,7 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 ---
 
 ## KR-00 · Chốt hợp đồng với Qbao — 2/12 · cả hai
-- Duyệt [src/shared/entries.ts](../src/shared/entries.ts) (bạn sở hữu) và [src/shared/action-log.port.ts](../src/shared/action-log.port.ts).
+- Duyệt [src/shared/types/entries.ts](../src/shared/types/entries.ts) (bạn sở hữu) và [src/shared/ports/action-log.port.ts](../src/shared/ports/action-log.port.ts).
 - **Xong khi:** PR `chore/contracts` được cả hai approve.
 
 ## KR-01 · LamportClock (+ VectorClock Could) — 3/12
@@ -27,7 +27,7 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 - **FR:** M5-03, M5-05
 - **Làm:** `tick()`, `onReceive(remote) = max(local, remote) + 1`, `now()`. Logger pino con gắn `{nodeId, term, lamport}` vào mọi dòng. Giao sớm cho Qbao dùng trong `RpcClient`.
 - **Test bắt buộc:** UT-M5-01 `test/unit/clock/lamport.spec.ts`.
-- **Giao sớm:** PR riêng trước trưa 3/12 (QB-03 dùng; trước đó Qbao dùng clock giả nên không ai bị chặn).
+- **Giao sớm:** PR riêng trước trưa 3/12 (tự tạo `src/clock/lamport.ts`, cài `LogicalClock` trong `src/shared/ports/clock.port.ts`; QB-03 dùng; trước đó Qbao dùng clock giả nên không ai bị chặn).
 
 **Chia nhỏ (mỗi dòng một PR, tick khi merge):**
 
@@ -101,7 +101,7 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 ## KR-05 · CommandForwarder + publish trên cụm — 6/12 · ghép với Qbao
 - **File:** `src/gateway/command-forwarder.ts`
 - **FR:** M1-06, M1-08, M8-05
-- **Không chờ QB-03/07:** nhận `ActionLogPort` + `ForwardPort` ([src/shared/forward.port.ts](../src/shared/forward.port.ts)) qua constructor,
+- **Không chờ QB-03/07:** nhận `ActionLogPort` + `ForwardPort` ([src/shared/ports/forward.port.ts](../src/shared/ports/forward.port.ts)) qua constructor,
   test với bản giả + fake timer. Cài `hooks.lookupProcessed` trong `src/bootstrap/app.ts` (kiểu ở `hooks.port.ts`).
 - **Làm:** nếu node là GM và `ready` → `actionLog.propose()`; nếu không → `forward.forward(leaderId, cmd)`; `NOT_LEADER`/`NOT_READY`/timeout → hỏi `WhoIsGM`, thử lại mỗi 200 ms tối đa 5 s (ADR-05). Có offset → `waitApplied(offset)` rồi mới ack client (read-your-writes). Cung cấp `lookupProcessed(requestId)` cho `ForwardHandler` của Qbao.
 - **Test bắt buộc:** UT-M8-02 `test/unit/gateway/command-forwarder.spec.ts`; CT-08 `test/integration/game-raft.spec.ts`

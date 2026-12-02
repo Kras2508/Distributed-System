@@ -1,5 +1,5 @@
 /** Interface Transport (M1). Owner: Qbao. TcpTransport và InMemoryTransport cùng cài đặt. */
-import type { Envelope, NodeId } from './envelope';
+import type { Envelope, NodeId } from '../types/envelope';
 
 export interface TransportPort {
   start(): Promise<void>;

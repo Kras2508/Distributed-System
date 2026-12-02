@@ -29,14 +29,14 @@ Lamport là module của Kras) để cân lại.
 
 | Hợp đồng | File | Ai sở hữu | Ai dùng |
 |---|---|---|---|
-| `ActionLogPort`, `ProposedEntry`, `LogEntry`, `ProposeResult` | [src/shared/action-log.port.ts](../src/shared/action-log.port.ts) | Qbao | Kras |
-| `EntryType`, payload từng entry | [src/shared/entries.ts](../src/shared/entries.ts) | Kras | Qbao (chỉ lưu, không đọc payload) |
-| `Envelope`, `MessageType` | [src/shared/envelope.ts](../src/shared/envelope.ts) | Qbao | Kras (Lamport, admin) |
-| `LogicalClock` (interface) / `LamportClock` | [src/shared/clock.port.ts](../src/shared/clock.port.ts) / [src/clock/lamport.ts](../src/clock/lamport.ts) | Kras | Qbao (RpcClient tick khi gửi/nhận) |
-| `NodeStatus` cho `/status` | [src/shared/status.ts](../src/shared/status.ts) | Qbao | Kras (admin) |
-| `FaultInjector` | [src/shared/fault-injector.port.ts](../src/shared/fault-injector.port.ts) | Qbao | Kras (HTTP admin gọi vào) |
-| `ForwardPort` (forward, whoIsGM) | [src/shared/forward.port.ts](../src/shared/forward.port.ts) | Qbao | Kras (`CommandForwarder`) |
-| `SnapshotPort`, `ProcessedLookup`, `StateHashProvider` | [src/shared/hooks.port.ts](../src/shared/hooks.port.ts) | Qbao | Kras (cài hook, gọi snapshot) |
+| `ActionLogPort`, `ProposedEntry`, `LogEntry`, `ProposeResult` | [src/shared/ports/action-log.port.ts](../src/shared/ports/action-log.port.ts) | Qbao | Kras |
+| `EntryType`, payload từng entry | [src/shared/types/entries.ts](../src/shared/types/entries.ts) | Kras | Qbao (chỉ lưu, không đọc payload) |
+| `Envelope`, `MessageType` | [src/shared/types/envelope.ts](../src/shared/types/envelope.ts) | Qbao | Kras (Lamport, admin) |
+| `LogicalClock` (interface) / `LamportClock` | [src/shared/ports/clock.port.ts](../src/shared/ports/clock.port.ts) / [src/clock/lamport.ts](../src/clock/lamport.ts) | Kras | Qbao (RpcClient tick khi gửi/nhận) |
+| `NodeStatus` cho `/status` | [src/shared/types/status.ts](../src/shared/types/status.ts) | Qbao | Kras (admin) |
+| `FaultInjector` | [src/shared/ports/fault-injector.port.ts](../src/shared/ports/fault-injector.port.ts) | Qbao | Kras (HTTP admin gọi vào) |
+| `ForwardPort` (forward, whoIsGM) | [src/shared/ports/forward.port.ts](../src/shared/ports/forward.port.ts) | Qbao | Kras (`CommandForwarder`) |
+| `SnapshotPort`, `ProcessedLookup`, `StateHashProvider` | [src/shared/ports/hooks.port.ts](../src/shared/ports/hooks.port.ts) | Qbao | Kras (cài hook, gọi snapshot) |
 | `startCore` / `Core` | [src/bootstrap/core.ts](../src/bootstrap/core.ts) | Qbao | `main.ts`, Kras (`attach(core)`) |
 | `createApp` / `App` / `GameHooks` | [src/bootstrap/app.ts](../src/bootstrap/app.ts) | Kras | `main.ts`, Qbao (`ClusterHarness`) |
 

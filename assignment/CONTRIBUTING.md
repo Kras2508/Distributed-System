@@ -13,7 +13,7 @@
 
 ## Code
 - TypeScript `strict`. Không `any` trong `src/shared/`.
-- `src/game/**` chỉ import `src/shared/` (không `transport/`, `cluster/`, `replication/`). Mọi hợp đồng dùng chung nằm ở `src/shared/*.port.ts`, `envelope.ts`, `status.ts`, `entries.ts`; `shared` không import tầng nào.
+- `src/game/**` chỉ import `src/shared/` (không `transport/`, `cluster/`, `replication/`). Mọi hợp đồng dùng chung nằm ở `src/shared/ports/` (interface) và `src/shared/types/` (kiểu dữ liệu: entries, envelope, status); `shared` không import tầng nào.
 - Mọi chỗ cần thời gian hoặc ngẫu nhiên trong lõi nhận `Clock` / `Random` qua constructor để test được.
 - Log bằng pino, mọi dòng có `nodeId`, `term`, `lamport`.
 
