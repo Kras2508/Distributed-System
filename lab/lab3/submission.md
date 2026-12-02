@@ -24,7 +24,7 @@ Theo mục "Submission" trang 4 của PDF (giống hệt Lab 2):
 - [ ] Lab 3 demo riêng hay gộp chung với Lab 2 và Lab 4
 - [ ] etcd 1 node có đủ không, hay phải chạy cụm nhiều node
 - [ ] Có bắt buộc **reader-writer lock**, hay `Lock` thường là được (PDF ghi "e.g.")
-- [ ] Agent có bắt buộc chạy trên node trong cluster không (máy ngoài cluster khó kết nối etcd, xem `instruction.md` mục 5)
+- [ ] Agent có bắt buộc chạy trên node trong cluster không (code dùng NodePort 32379 nên máy ngoài cluster vẫn kết nối được, xem `instruction.md` mục 3)
 - [ ] Ai là bên ghi cấu hình: server, hay chỉ cần dùng `etcdctl`
 - [ ] Có cần nộp source code không
 
@@ -41,7 +41,7 @@ Theo mục "Submission" trang 4 của PDF (giống hệt Lab 2):
 | 5 | Agent nhận cấu hình **real-time** từ `/monitor/config/<HOSTNAME>` | `etcdctl put` đổi `interval`, log agent đổi chu kỳ ngay mà không restart |
 | 6 | Cấu hình có cơ chế đồng bộ | Mở code, chỉ ra chỗ giữ read lock và write lock |
 | 7 | Định dạng cấu hình tương thích ngược | Đưa vào file đúng mẫu PDF (`interval` + `metrics`) và nó chạy được |
-| 8 | Server có bức tranh chung: metric + heartbeat của mọi node | Bảng trạng thái của server (`instruction.md` mục 9) |
+| 8 | Server có bức tranh chung: metric + heartbeat của mọi node | Lệnh `status` của server (`instruction.md` mục 5.5) |
 
 ## 3. Cần chuẩn bị mang theo
 
@@ -50,42 +50,40 @@ Theo mục "Submission" trang 4 của PDF (giống hệt Lab 2):
 | Cluster Lab 1 chạy được, có `local-path` | **Điểm rủi ro lớn nhất**, xem mục 5 |
 | `etcd.yaml` đã apply, pod `etcd-0` Running | Có sẵn lệnh apply lại trong trường hợp phải dựng lại cluster |
 | Source code Lab 2 đã gắn etcd | `server.py`, `client.py`, `.proto`, code metric, code cấu hình + lock |
-| venv đã cài đủ (bản ghim Lab 2 + `etcd3==0.12.0`) | Mạng lớp có thể chậm, đừng để đến lúc đó mới cài |
-| Vài file config JSON soạn sẵn | Ví dụ: `interval` 3 giây, bớt metric, thiếu trường, JSON sai. Demo chỉ việc `put` |
+| `lab/venv` trên mọi máy (`bash setup_venv.sh`) | Mạng lớp có thể chậm, đừng để đến lúc đó mới cài |
+| File config mẫu trong `configs/` | Có sẵn: mặc định, nhanh, thiếu trường, JSON sai, trường lạ |
 | Video quay dự phòng | Không bắt buộc, nhưng có ích nếu cluster hỏng tại lớp |
 
 Không cần báo cáo, nên **đừng tốn thời gian viết báo cáo** như Lab 1.
 
-## 4. Kịch bản demo gợi ý
+## 4. Kịch bản demo (khoảng 6–8 phút)
 
-PDF không quy định kịch bản. Đây là gợi ý, khoảng 6–8 phút:
+Chuẩn bị: hạ tầng đã chạy (`bash ../lab4/k8s/check.sh`). Mọi terminal: `cd ~/Project/DS/lab/lab3 && source ../venv/bin/activate`. Thay `<IP>` bằng IP Fedora.
 
-| Bước | Làm gì | Điểm cần nói |
+| Bước | Làm / gõ | Điểm cần nói |
 |---|---|---|
-| 1 | Sơ đồ kiến trúc: agent, server, etcd trên K8s | Hai kênh: gRPC cho dữ liệu và lệnh, etcd cho heartbeat và cấu hình |
-| 2 | `kubectl get pods -n etcd` và `member list` | etcd chạy trên cluster, dùng Raft |
-| 3 | Khởi động server, rồi từng agent | Server báo từng node `alive` |
-| 4 | `etcdctl get --prefix /monitor/` | Key heartbeat theo hostname, gắn lease có TTL |
-| 5 | `etcdctl put /monitor/config/<host>` đổi `interval` 10 → 3 | Agent đổi chu kỳ ngay, nhờ watch, không phải polling |
-| 6 | `put` config bớt metric, chỉ còn `cpu` | Server chỉ còn nhận `cpu` từ node đó, các node khác không đổi |
-| 7 | `put` một config thiếu trường, rồi một JSON sai | Dùng mặc định, giữ cấu hình cũ, agent không chết |
-| 8 | Mở code lock | Vì sao cần đồng bộ: callback watch chạy ở thread khác |
-| 9 | `kill -9` một agent | Sau khoảng TTL giây server báo `dead`. So với `Ctrl+C` (revoke, báo ngay) |
-| 10 | Khởi động lại server khi agent đang chạy | Server vẫn thấy đủ node nhờ `get_prefix` lúc khởi động |
-| 11 | Gửi một lệnh qua gRPC như Lab 2 | Tính năng cũ vẫn còn |
-| 12 | Mỗi thành viên nói phần mình làm | PDF yêu cầu trình bày "all aspects" |
+| 1 | `kubectl get pods -n etcd -o wide`, `kubectl exec -it etcd-0 -n etcd -- etcdctl member list -wtable` | etcd trên K8s (StatefulSet, PVC), Raft |
+| 2 | 🟣🟠 `python client.py --server <IP>:50051 --etcd <IP>:32379` (chạy **trước** server) | |
+| 3 | 🟣 `python server.py --etcd <IP>:32379 --quiet` | Server khởi động sau vẫn thấy đủ node `ALIVE` nhờ `get_prefix` |
+| 4 | `kubectl exec -it etcd-0 -n etcd -- etcdctl get --prefix /monitor/heartbeat/` và `... etcdctl lease list` | Key theo hostname, gắn lease TTL |
+| 5 | Server: `status` | Bảng gộp heartbeat + metric |
+| 6 | Server: `config <host> {"interval": 3, "metrics": ["cpu", "memory"]}` | Agent in `updated (watch)`, đổi chu kỳ **ngay**. `status` chỉ còn cpu/memory của host đó |
+| 7 | `kubectl exec -it etcd-0 -n etcd -- etcdctl put /monitor/config/<host> '{"interval": 5}'` | Agent nhận cấu hình **từ etcd**, không phải từ server. Thiếu `metrics` thì dùng mặc định (tương thích ngược) |
+| 8 | Server: `config <host> {"interval": "sai"` | Agent: `cấu hình không hợp lệ, giữ cấu hình cũ` |
+| 9 | Mở `rwlock.py` và `config_store.py` (`get`, `_set`) | Ai đọc, ai ghi, vì sao cần lock, ưu tiên writer |
+| 10 | 🟠 `kill -9 $(pgrep -f client.py)` | Khoảng 6 giây sau server: `DEAD`. Bật lại thì `ALIVE` |
+| 11 | 🟠 Ctrl+C agent | `lease revoked`, server báo `DEAD` **ngay**. So sánh với bước 10 |
+| 12 | Server: `<host> uptime` | Lệnh gRPC của Lab 2 vẫn chạy |
 
 ## 5. Rủi ro khi demo tại lớp
 
-- **IP đổi làm hỏng cluster:** đây là chuyện **đã xảy ra** (ngày 2026-12-01 cluster không truy cập được vì IP master đổi từ `10.44.39.188` sang `192.168.110.187`). Cách giảm rủi ro:
-  - Thử trước: mang máy đến lớp, bắt Wi-Fi lớp, xem cluster có còn sống không.
-  - Dùng hotspot điện thoại cố định cho cả hai máy, cả khi tập ở nhà, để IP giống nhau.
-  - Tập dựng lại cluster đến mức làm trong 10–15 phút, có sẵn danh sách lệnh.
-  - Quay video dự phòng.
-- **IP pod etcd đổi** sau khi cluster hoặc pod khởi động lại: sửa lại `/etc/hosts` (hoặc dùng NodePort, xem `instruction.md` mục 5).
-- **Agent trên máy ngoài cluster** không tới được IP pod. Kiểm tra trước bằng `nc -zv`.
-- **Cổng 50051 của gRPC** vẫn có rủi ro như Lab 2.
-- **Lỡ khởi động lại máy:** activate lại venv, kiểm tra lại `kubectl get nodes`.
+- **IP đổi làm hỏng cluster.** Cách B: luôn dùng **cùng một hotspot điện thoại**, cả lúc tập lẫn lúc demo. Thử trước: tắt/bật hotspot, xem IP có giữ không (`../ROADMAP.md` bước 2.1).
+  - IP đổi: chạy lại `bash ../lab4/k8s/master-rebuild.sh` + `worker-rebuild.sh` + `deploy.sh`, khoảng 20 phút.
+  - Hôm demo: bật hotspot **trước**, 2 máy bắt hotspot, rồi `bash ../lab4/k8s/check.sh`.
+- **Fedora bật lại zram swap sau reboot** làm kubelet không chạy: `sudo swapoff -a`.
+- **Agent không vào được etcd:** chưa có NodePort 32379, hoặc firewall. `nc -zv <IP> 32379`.
+- **Cổng 50051, venv:** như Lab 2.
+- **Quay video dự phòng** ngay khi chạy được.
 
 ## 6. Câu hỏi có thể gặp
 
@@ -107,7 +105,7 @@ Thầy có thể hỏi những câu sau (đây là dự đoán, không phải t�
 **Một tuần trước**
 - [ ] Đã hỏi thầy các mục ở phần 1
 - [ ] Tất cả yêu cầu ở phần 2 đã chạy được
-- [ ] Danh sách kiểm tra ở `instruction.md` mục 10 đã đạt
+- [ ] Danh sách kiểm tra ở `instruction.md` mục 6 đã đạt
 - [ ] Đã tập dựng lại cluster + etcd từ đầu ít nhất một lần
 
 **Một ngày trước**
@@ -119,7 +117,7 @@ Thầy có thể hỏi những câu sau (đây là dự đoán, không phải t�
 **Ngay trước khi demo**
 - [ ] Các máy đã sạc đầy pin, VM đã bật
 - [ ] `kubectl get nodes` cả hai `Ready`, `kubectl get pods -n etcd` Running
-- [ ] `/etc/hosts` có IP pod `etcd-0` đúng, `nc -zv etcd-0 2379` thành công từ mọi agent
-- [ ] Xóa key cũ cho sạch: `etcdctl del --prefix /monitor/`
+- [ ] `bash ../lab4/k8s/check.sh` không báo `!!`. `nc -zv <IP> 32379` thành công từ mọi agent
+- [ ] Xóa key cũ cho sạch: `kubectl exec -it etcd-0 -n etcd -- etcdctl del --prefix /monitor/`
 - [ ] `nc -zv <IP_SERVER> 50051` thành công từ mọi agent
 - [ ] Đã activate venv, chữ trong terminal đủ lớn để thầy đọc

@@ -1,1 +1,31 @@
+# Ghi chú cá nhân
 recover.md
+
+# Python
+venv/
+__pycache__/
+*.pyc
+
+# Code gRPC sinh tự động: chạy lab/setup_venv.sh (hoặc gen_proto.sh) để sinh lại trên từng máy
+*_pb2.py
+*_pb2_grpc.py
+
+# File tạm của LaTeX (giữ main.pdf)
+*.aux
+*.fdb_latexmk
+*.fls
+*.lof
+*.lot
+*.log
+*.out
+*.toc
+*.synctex.gz
+
+# File nộp bài
+*.zip
+
+# Editor / hệ điều hành
+.vscode/
+.idea/
+.DS_Store
+.claude/settings.local.json

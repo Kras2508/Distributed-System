@@ -1,0 +1,5 @@
+# Bản ghim theo PDF Lab 2 (cần Python 3.10) + etcd3 theo PDF Lab 3
+protobuf==3.20.3
+grpcio==1.48.2
+grpcio-tools==1.48.2
+etcd3==0.12.0

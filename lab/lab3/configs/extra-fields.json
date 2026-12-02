@@ -1,0 +1,6 @@
+{
+  "interval": 4,
+  "metrics": ["cpu", "net in", "net out"],
+  "plugins": ["plugin.dedup.DedupPlugin"],
+  "note": "trường lạ phải được bỏ qua"
+}

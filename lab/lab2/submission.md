@@ -24,7 +24,6 @@ Theo mục "Submission" trang 5 của PDF:
 - [ ] Có cần slide không (PDF ghi "present" nhưng cũng nói "purely an engineering demonstration")
 - [ ] Mọi thành viên có phải có mặt và tự trình bày phần của mình không
 - [ ] Mỗi client có bắt buộc chạy trên một máy riêng không
-- [ ] Máy không cài được `grpcio==1.48.2` (Python 3.12 trở lên) có được dùng bản mới hơn không
 - [ ] Lab 2 có được demo chung buổi với phần nào của Lab 1 không
 
 ## 2. Những gì phải demo được
@@ -45,7 +44,7 @@ Theo mục "Submission" trang 5 của PDF:
 | Thứ cần có | Ghi chú |
 |---|---|
 | Source code: `.proto`, `server.py`, `client.py`, code thu thập metric | Bắt buộc để chạy demo |
-| Code `_pb2` đã sinh trên từng máy, venv đã cài xong | Mạng lớp có thể chậm, đừng để đến lúc đó mới cài |
+| `lab/venv` đã tạo trên từng máy (`bash setup_venv.sh`) | Mạng lớp có thể chậm, đừng để đến lúc đó mới cài |
 | N máy Linux (hoặc VM) đủ pin | Worker Lab 1 là VM trên máy bạn cùng nhóm |
 | Mạng mà các máy thấy được nhau | **Điểm rủi ro lớn nhất**, xem mục 5 |
 | Video quay dự phòng | Không bắt buộc, nhưng có ích nếu mạng ở lớp hỏng |
@@ -53,32 +52,30 @@ Theo mục "Submission" trang 5 của PDF:
 
 Không cần báo cáo, nên **đừng tốn thời gian viết báo cáo** như Lab 1.
 
-## 4. Kịch bản demo gợi ý
+## 4. Kịch bản demo (khoảng 5 phút)
 
-PDF không quy định kịch bản. Đây là gợi ý, khoảng 5–7 phút:
+Chuẩn bị: 🟣 1 terminal server, 🟣🟠 mỗi máy 1 terminal agent. Mọi terminal: `cd ~/Project/DS/lab/lab2 && source ../venv/bin/activate`.
 
-| Bước | Làm gì | Điểm cần nói |
+| Bước | Làm / gõ | Điểm cần nói |
 |---|---|---|
-| 1 | Sơ đồ kiến trúc và `hostname`, IP từng máy | Có N client và 1 server trên các máy khác nhau |
-| 2 | Mở file `.proto` | Cấu trúc 4 trường, và vì sao `CommandStream` có chiều "ngược" |
-| 3 | Khởi động server, rồi lần lượt từng client | Server báo từng client kết nối |
-| 4 | Xem log metric chạy | Định kỳ, có đủ 6 metric của nhiều hostname |
-| 5 | Tạo tải trên một client, ví dụ tải file lớn | Giá trị `net_in` hoặc `cpu` tăng, chứng tỏ số liệu là thật |
-| 6 | Server gửi lệnh tới **một** client, ví dụ `uptime` | Client chạy ngay và kết quả về server, các client khác không bị ảnh hưởng |
-| 7 | Gửi lệnh trong lúc metric đang chạy | Lệnh đến ngay, không chờ chu kỳ, và metric không bị gián đoạn |
-| 8 | Gửi một lệnh sai | Client trả lỗi, không crash |
-| 9 | Tắt một client (`Ctrl+C`) | Server phát hiện, các client còn lại vẫn chạy |
-| 10 | Mỗi thành viên nói phần mình làm | PDF yêu cầu trình bày "all aspects" |
+| 1 | Mở `monitor.proto` | `Metric(time, hostname, metric, value)` đúng PDF. `CommandStream` đúng prototype, vì sao chiều "ngược" (`instruction.md` 4.2) |
+| 2 | 🟣 `python server.py --raw` | `--raw` in từng bản ghi dạng `(time, hostname, metric, value)` |
+| 3 | 🟣🟠 `python client.py --server <IP_FEDORA>:50051` | Server báo `[+] agent ... connected`, metric của 2 hostname xen kẽ, đều đặn |
+| 4 | 🟠 `yes > /dev/null` (Ctrl+C sau vài giây) | `cpu` của máy đó tăng, chứng tỏ số liệu thật |
+| 5 | Server: `list`, rồi `<host_bạn> uptime` | Chỉ máy đó chạy, kết quả về server ngay, không chờ chu kỳ |
+| 6 | `* hostname` | Gửi tới mọi agent |
+| 7 | `<host> sleep 20; echo xong`, rồi ngay sau đó `<host> date` | `date` trả về ngay, metric vẫn chạy. Mỗi lệnh chạy ở thread riêng |
+| 8 | `<host> ls /khongco` | `exit=2`, agent không crash |
+| 9 | Ctrl+C agent 🟠 | Server báo `disconnected`, agent kia vẫn chạy |
+| 10 | Mỗi thành viên nói phần mình làm | |
 
 ## 5. Rủi ro khi demo tại lớp
 
-Lab 1 đã có sự cố do IP đổi, và Lab 2 cũng phụ thuộc mạng như vậy.
-
-- **IP đổi hoặc Wi-Fi lớp chặn các máy thấy nhau:** chuẩn bị sẵn hotspot điện thoại. **Truyền IP server bằng tham số**, đừng ghi cứng trong code, để đổi mạng chỉ cần sửa tham số.
-- **VM không ra được mạng ngoài máy chủ của nó:** kiểm tra chế độ **Bridged** như Lab 1. Riêng hotspot và một số Wi-Fi có thể không hỗ trợ bridged tốt, nên hãy thử trước trên chính mạng đó.
-- **Cổng 50051 bị chặn:** kiểm tra firewall trên máy server. Thử bằng `nc -zv <IP_SERVER> 50051` từ từng client.
-- **Tên card mạng thay đổi:** Wi-Fi và LAN có tên khác nhau, kiểm tra lại bằng `ip -br link`.
-- **Lỡ khởi động lại máy:** phải `source venv/bin/activate` lại trước khi chạy.
+- **Mạng:** cả nhóm dùng hotspot 5G của điện thoại. IP server truyền bằng `--server`, nên đổi mạng chỉ cần đổi tham số.
+- **Cổng 50051:** firewall Fedora phải tắt (`sudo systemctl stop firewalld`). Thử `nc -zv <IP_FEDORA> 50051` từ máy bạn.
+- **Server cũ còn chạy:** server báo `Không mở được cổng 50051`. Tắt tiến trình cũ: `ss -ltnp | grep 50051`.
+- **Hai máy trùng hostname** (ví dụ cùng `ubuntu`): dùng `--hostname`.
+- **Lỡ khởi động lại máy:** `source ../venv/bin/activate` lại.
 
 ## 6. Câu hỏi có thể gặp
 
@@ -99,7 +96,7 @@ Thầy có thể hỏi những câu sau (đây là dự đoán, không phải t�
 **Một tuần trước**
 - [ ] Đã hỏi thầy các mục ở phần 1
 - [ ] Tất cả yêu cầu ở phần 2 đã chạy được
-- [ ] Danh sách kiểm tra ở `instruction.md` mục 9 đã đạt
+- [ ] Danh sách kiểm tra ở `instruction.md` mục 5 đã đạt
 
 **Một ngày trước**
 - [ ] Đã diễn tập đủ kịch bản trên **tất cả** các máy, tính cả thời gian

@@ -1,0 +1,16 @@
+# Mở cổng client của etcd ra ngoài cluster: mọi máy (kể cả máy KHÔNG nằm trong cluster)
+# kết nối etcd bằng <IP_MASTER>:32379. Không cần sửa /etc/hosts, IP pod đổi cũng không sao.
+apiVersion: v1
+kind: Service
+metadata:
+  name: etcd-client
+  namespace: etcd
+spec:
+  type: NodePort
+  selector:
+    app: etcd
+  ports:
+    - name: client
+      port: 2379
+      targetPort: 2379
+      nodePort: 32379

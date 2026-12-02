@@ -53,11 +53,11 @@ Theo mục "Submission" trang 3 của PDF:
 | File `.proto` (và có thể cả `_pb2.py` đã sinh) | Kèm lệnh sinh code trong README |
 | Manifest Kubernetes: `kafka.yaml`, `etcd.yaml` (+ NodePort nếu có) | PDF ghi "all configuration files" |
 | File JSON cấu hình mẫu | Đúng Listing 2 |
-| `requirements.txt` | Có các bản ghim (xem `instruction.md` mục 3.4) |
+| `requirements.txt` | Có sẵn, đã ghim phiên bản |
 | `README.md` ngắn | Không bắt buộc nhưng nên có: thứ tự chạy và lệnh chạy |
 | **Không** có `venv/`, `__pycache__/`, file PDF đề | |
 
-Lệnh đóng gói xem `instruction.md` mục 11. Sau khi nén, **giải nén ra thư mục khác và chạy thử** để chắc không thiếu file.
+Lệnh đóng gói: `bash lab4/make_zip.sh <MSSV1> <MSSV2>` (chạy từ thư mục `lab/`). Lệnh tạo `lab/<MSSV1>_<MSSV2>.zip`, có `README.md`, không có venv, PDF hay `instruction.md`. Sau khi nén, **giải nén ra thư mục khác và chạy thử** để chắc không thiếu file.
 
 ### 3.2 Mang theo khi demo
 
@@ -69,35 +69,34 @@ Lệnh đóng gói xem `instruction.md` mục 11. Sau khi nén, **giải nén ra
 | Một plugin mới **chưa nạp**, để thêm lúc demo | Cho thấy thêm tính năng mà không dừng hệ thống |
 | Video quay dự phòng | Không bắt buộc, nhưng có ích nếu cluster hỏng tại lớp |
 
-## 4. Kịch bản demo gợi ý
+## 4. Kịch bản demo (khoảng 8–10 phút)
 
-PDF không quy định kịch bản. Đây là gợi ý, khoảng 8–10 phút. Vì chấm theo tính năng, hãy **cho thấy từng tính năng một cách rõ ràng**:
+Chuẩn bị: `bash k8s/check.sh` không báo `!!`. Mọi terminal: `cd ~/Project/DS/lab/lab4 && source ../venv/bin/activate`. `CFG="python tools/etcd_config.py --etcd <IP>:32379"`.
 
-| Bước | Làm gì | Điểm cần nói |
+| Bước | Làm / gõ | Điểm cần nói |
 |---|---|---|
-| 1 | Sơ đồ kiến trúc (Figure 1 PDF), chỉ từng thành phần chạy trên máy nào | Lab 1 (K8s, Kafka) + Lab 2 (gRPC) + Lab 3 (etcd) + plugin |
-| 2 | `kubectl get pods -n kafka`, `-n etcd` | Hạ tầng trên Kubernetes |
-| 3 | Bật gRPC server, analysis app, rồi từng agent | Analysis app in dữ liệu của mọi agent |
-| 4 | `kafka-console-consumer` trên topic dữ liệu | Dữ liệu thực sự đi qua Kafka, server chỉ là broker |
-| 5 | Analysis app gửi lệnh tới **một** agent | Lệnh đi qua Kafka rồi gRPC stream, agent chạy, kết quả quay về |
-| 6 | `put` config đổi `interval` và bớt `metrics` | Real-time qua etcd watch, không restart |
-| 7 | `put` config thêm `plugin.dedup.DedupPlugin` | Agent in `initialized`, số bản ghi gửi đi giảm (`disk read`/`net in` = 0 bị lọc) |
-| 8 | Thêm file plugin mới vào `plugin/` rồi `put` config có plugin đó | **Thêm tính năng không downtime**, đúng mục tiêu của plugin architecture |
-| 9 | Bỏ plugin khỏi config | Agent gọi `finalize()`, in thống kê |
-| 10 | `put` config có tên plugin sai | Agent cảnh báo, vẫn chạy |
-| 11 | Tắt một agent | Các phần còn lại vẫn chạy |
-| 12 | Mỗi thành viên nói phần mình làm | |
+| 1 | Hình kiến trúc trong `README.md` | Lab 1 (K8s, Kafka) + Lab 2 (gRPC) + Lab 3 (etcd) + plugin |
+| 2 | `kubectl get pods -A -o wide` | Kafka, etcd trên Kubernetes |
+| 3 | 🟣 T1 `python server/server.py`. 🟣 T2 `python analysis/analysis.py --cpu-alert 80` | Server là broker, không tự xử lý dữ liệu |
+| 4 | 🟣🟠 `python agent/agent.py --server <IP>:50051 --etcd <IP>:32379` | Analysis in dữ liệu của cả 2 host |
+| 5 | 🟣 T3 `kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic monitor-data` | Dữ liệu thật sự nằm trong Kafka |
+| 6 | Analysis: `<host_bạn> uptime`, rồi `* hostname`, rồi `ghost ls` | Lệnh đi Kafka → server → đúng agent, kết quả về Kafka. Host không có thì báo lỗi |
+| 7 | `$CFG put <host> configs/pdf-lab3.json` (interval 10, không plugin) | Cấu hình real-time, tương thích ngược với định dạng Lab 3 |
+| 8 | `$CFG put <host> configs/dedup.json` | Agent: `loaded plugin.dedup.DedupPlugin`, `[data] sent 4/6`, `bỏ 2/6 bản ghi trùng`. Analysis thấy ít dòng hơn |
+| 9 | `$CFG put <host> configs/all-plugins.json` | 4 plugin chạy theo thứ tự. Round trước Dedup thì lọc nhiều hơn |
+| 10 | Tạo file `agent/plugin/<mới>.py` (chép `logger.py`, đổi tên lớp), rồi `put` config có plugin đó | **Thêm tính năng không downtime**: mục tiêu của plugin architecture |
+| 11 | `$CFG put <host> configs/bad-plugin.json` | Tên sai và `os.system` bị từ chối, agent vẫn chạy. `finalize()` in thống kê các plugin bị gỡ |
+| 12 | 🟠 `yes > /dev/null` | Analysis tự gửi `uptime` tới host có CPU > 80 (phân tích → điều khiển) |
+| 13 | Ctrl+C agent 🟠 | Các phần khác vẫn chạy |
+| 14 | Mỗi thành viên nói phần mình làm | |
 
 ## 5. Rủi ro khi demo tại lớp
 
-Lab 4 phụ thuộc **nhiều thành phần nhất**, nên nhiều chỗ có thể hỏng nhất.
-
-- **IP đổi làm hỏng cluster:** đã xảy ra (ngày 2026-12-01 IP master đổi từ `10.44.39.188` sang `192.168.110.187`, cluster không truy cập được). Dùng hotspot cố định, tập dựng lại cluster + Kafka + etcd thật nhanh, và có danh sách lệnh sẵn. Xem thêm `../lab3/submission.md` mục 5.
-- **IP pod Kafka và etcd đổi** sau khi cluster hoặc pod khởi động lại: sửa `/etc/hosts` trên master (và máy agent nếu dùng IP pod của etcd).
-- **Kafka khởi động chậm:** các pod Kafka cần thời gian để bầu controller. Bật cluster sớm, kiểm tra topic trước khi bắt đầu.
-- **Lệnh cũ bị chạy lại** khi khởi động lại server (xem `instruction.md` mục 7.3). Tập lại cả bước khởi động lại.
-- **Thiếu file plugin trên một máy agent:** chép đủ thư mục `plugin/` lên mọi máy trước buổi demo.
-- **Các rủi ro của Lab 2** (cổng 50051, tên card mạng, venv) vẫn còn.
+- **IP đổi làm hỏng cluster.** Xem `../lab3/submission.md` mục 5 và `../ROADMAP.md` bước 2.1. Script dựng lại: `k8s/master-rebuild.sh`, `k8s/worker-rebuild.sh`, `k8s/deploy.sh`.
+- **IP pod Kafka đổi** sau khi pod hoặc máy khởi động lại: server/analysis báo `Connect to kafka-0 failed`. Chạy `bash k8s/update-hosts.sh`.
+- **Kafka khởi động chậm** (bầu controller): bật cluster sớm 10 phút, kiểm tra `kafka-topics.sh --list`.
+- **Thiếu file plugin trên máy agent:** mỗi máy phải có đủ `agent/plugin/`. Plugin mới tạo lúc demo thì tạo trên đúng máy đó.
+- **Rủi ro của Lab 2** (cổng 50051, venv) vẫn còn.
 
 ## 6. Câu hỏi có thể gặp
 
@@ -119,7 +118,7 @@ Thầy có thể hỏi những câu sau (đây là dự đoán, không phải t�
 **Một tuần trước**
 - [ ] Đã hỏi thầy các mục ở phần 1, nhất là **hạn nộp zip**
 - [ ] Tất cả yêu cầu ở phần 2 đã chạy được
-- [ ] Danh sách kiểm tra ở `instruction.md` mục 9 đã đạt
+- [ ] Danh sách kiểm tra ở `instruction.md` mục 5 đã đạt
 - [ ] Đã tập dựng lại cluster + Kafka + etcd từ đầu ít nhất một lần
 
 **Trước hạn nộp**
@@ -138,8 +137,8 @@ Thầy có thể hỏi những câu sau (đây là dự đoán, không phải t�
 **Ngay trước khi demo**
 - [ ] Các máy đã sạc đầy pin, VM đã bật
 - [ ] `kubectl get nodes` cả hai `Ready`, pod Kafka và etcd Running
-- [ ] `/etc/hosts` trên master có IP pod đúng của `kafka-0`, `kafka-1`, `etcd-0`
-- [ ] Topic tồn tại: `kafka-topics.sh --list`
-- [ ] Xóa key cũ trong etcd: `etcdctl del --prefix /monitor/`, rồi `put` config mặc định cho từng host
+- [ ] `bash k8s/check.sh` không báo `!!` (IP, swap, `/etc/hosts`, NodePort etcd)
+- [ ] Topic tồn tại: `kubectl exec -it kafka-0 -n kafka -- /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list`
+- [ ] Đưa mọi host về cấu hình mặc định: `python tools/etcd_config.py --etcd <IP>:32379 put '*' configs/default.json`
 - [ ] `nc -zv <IP_SERVER> 50051` thành công từ mọi agent
 - [ ] Đã activate venv, chữ trong terminal đủ lớn để thầy đọc

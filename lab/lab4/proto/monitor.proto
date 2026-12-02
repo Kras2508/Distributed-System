@@ -1,0 +1,44 @@
+syntax = "proto3";
+
+package monitor;
+
+service Monitor {
+  // Agent gửi metric định kỳ (unary). Mỗi batch là các bản ghi của một lần thu thập.
+  rpc ReportMetrics (MetricBatch) returns (Ack);
+
+  // Prototype của PDF: agent mở stream một lần và giữ nó.
+  // Server đẩy CommandRequest xuống bất cứ lúc nào, agent trả CommandResponse lên.
+  rpc CommandStream (stream CommandResponse) returns (stream CommandRequest);
+}
+
+// Đúng cấu trúc PDF yêu cầu: (time, hostname, metric, value)
+message Metric {
+  int64  time = 1;      // epoch, giây
+  string hostname = 2;
+  string metric = 3;    // "cpu", "memory", "disk read", "disk write", "net in", "net out"
+  double value = 4;
+}
+
+message MetricBatch {
+  repeated Metric metrics = 1;
+}
+
+message Ack {
+  bool   ok = 1;
+  string message = 2;
+}
+
+// Server -> agent: "hãy chạy lệnh này"
+message CommandRequest {
+  string id = 1;
+  string command = 2;
+}
+
+// Agent -> server: kết quả lệnh.
+// Tin nhắn ĐẦU TIÊN trên stream chỉ có hostname (id rỗng) để server biết stream này của máy nào.
+message CommandResponse {
+  string id = 1;
+  string hostname = 2;
+  int32  exit_code = 3;
+  string output = 4;
+}

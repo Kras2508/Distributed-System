@@ -1,0 +1,15 @@
+{
+  "interval": 5,
+  "metrics": ["cpu", "memory", "disk read", "disk write", "net in", "net out"],
+  "plugins": [
+    "plugin.hello.HelloPlugin",
+    "plugin.round.RoundPlugin",
+    "plugin.threshold.ThresholdPlugin",
+    "plugin.dedup.DedupPlugin"
+  ],
+  "plugin_config": {
+    "plugin.round.RoundPlugin": { "digits": 0 },
+    "plugin.threshold.ThresholdPlugin": { "cpu": 50, "memory": 90 },
+    "plugin.dedup.DedupPlugin": { "tolerance": 1.0, "max_skip": 6 }
+  }
+}

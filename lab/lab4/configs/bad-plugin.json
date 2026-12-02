@@ -1,0 +1,5 @@
+{
+  "interval": 5,
+  "metrics": ["cpu", "memory"],
+  "plugins": ["plugin.khongco.NoPlugin", "os.system", "plugin.hello.HelloPlugin"]
+}
