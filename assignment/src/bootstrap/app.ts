@@ -3,7 +3,7 @@
  * Nhận Core từ startCore() rồi dựng GameStateMachine, PhaseController, GameGateway, AdminController.
  */
 import type { Core } from './core';
-import type { ProcessedLookup, StateHashProvider } from '../replication/hooks.port';
+import type { ProcessedLookup, StateHashProvider } from '../shared/hooks.port';
 
 export interface GameHooks {
   lookupProcessed: ProcessedLookup;

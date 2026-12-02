@@ -54,9 +54,7 @@
       "!src/**/*.port.ts",
       "!src/main.ts",
       "!src/bootstrap/**",
-      "!src/shared/**",
-      "!src/game/entries.ts",
-      "!src/transport/fault-injector.ts"
+      "!src/shared/**"
     ],
     "coverageReporters": [
       "json-summary",

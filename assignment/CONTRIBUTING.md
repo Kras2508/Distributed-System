@@ -12,8 +12,8 @@
 - Đổi file hợp đồng (xem tasks/README.md) → PR riêng, cả hai approve.
 
 ## Code
-- TypeScript `strict`. Không `any` trong `src/shared`, `src/replication/action-log.port.ts`, `src/game/entries.ts`.
-- `src/game/**` không import từ `transport/`, `cluster/`, `replication/` (trừ `action-log.port.ts`).
+- TypeScript `strict`. Không `any` trong `src/shared/`.
+- `src/game/**` chỉ import `src/shared/` (không `transport/`, `cluster/`, `replication/`). Mọi hợp đồng dùng chung nằm ở `src/shared/*.port.ts`, `envelope.ts`, `status.ts`, `entries.ts`; `shared` không import tầng nào.
 - Mọi chỗ cần thời gian hoặc ngẫu nhiên trong lõi nhận `Clock` / `Random` qua constructor để test được.
 - Log bằng pino, mọi dòng có `nodeId`, `term`, `lamport`.
 
@@ -35,10 +35,11 @@ file, dòng và lý do. Không sửa các test này trong PR tính năng; muốn
 
 | ID | Luật | Nguyên lý |
 |---|---|---|
-| AT-L-01 | Import đúng chiều tầng: `game` chỉ biết `shared` + `*.port.ts` của replication; `gateway`/`admin` chỉ dùng `*.port.ts`/`stubs.ts` của lõi; `transport` không biết tầng trên | DIP, Clean Architecture |
+| AT-L-01 | Import đúng chiều tầng. Mọi hợp đồng nằm ở `src/shared/` và ai cũng import được; `game` chỉ biết `shared`; `gateway`/`admin` chỉ biết `shared` (+ game cho gateway); `transport` không biết tầng trên; `shared` không import tầng nào | DIP, Clean Architecture |
 | AT-L-02 | Không file nào ngoài `main.ts` import `src/bootstrap/` | Composition root |
 | AT-L-03 | Không import vòng lúc chạy | ADP |
 | AT-L-04 | `new TcpTransport/LogStore/RaftActionLog/...` chỉ trong `src/bootstrap/`, `src/main.ts`, `test/` | DIP |
+| AT-L-06 | `src/shared/` không import package ngoài hay `node:*` (chỉ kiểu và interface, tái sử dụng được) | Tái sử dụng |
 | AT-L-05 | `test/unit/` chia theo tầng | Tránh conflict |
 | AT-P-01 | `src/game/` (trừ `phase-controller.ts`) không `Math.random`, `Date.now`, `process.env`, timer, fs/net, crypto random | Tất định (A7, FR-M7-03) |
 | AT-P-02 | Không `console.*` trong `src/` (dùng pino) | NFR-OBS-01 |

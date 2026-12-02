@@ -29,14 +29,14 @@ Lamport là module của Kras) để cân lại.
 
 | Hợp đồng | File | Ai sở hữu | Ai dùng |
 |---|---|---|---|
-| `ActionLogPort`, `ProposedEntry`, `LogEntry`, `ProposeResult` | [src/replication/action-log.port.ts](../src/replication/action-log.port.ts) | Qbao | Kras |
-| `EntryType`, payload từng entry | [src/game/entries.ts](../src/game/entries.ts) | Kras | Qbao (chỉ lưu, không đọc payload) |
+| `ActionLogPort`, `ProposedEntry`, `LogEntry`, `ProposeResult` | [src/shared/action-log.port.ts](../src/shared/action-log.port.ts) | Qbao | Kras |
+| `EntryType`, payload từng entry | [src/shared/entries.ts](../src/shared/entries.ts) | Kras | Qbao (chỉ lưu, không đọc payload) |
 | `Envelope`, `MessageType` | [src/shared/envelope.ts](../src/shared/envelope.ts) | Qbao | Kras (Lamport, admin) |
-| `LamportClock` | [src/clock/lamport.ts](../src/clock/lamport.ts) | Kras | Qbao (RpcClient tick khi gửi/nhận) |
+| `LogicalClock` (interface) / `LamportClock` | [src/shared/clock.port.ts](../src/shared/clock.port.ts) / [src/clock/lamport.ts](../src/clock/lamport.ts) | Kras | Qbao (RpcClient tick khi gửi/nhận) |
 | `NodeStatus` cho `/status` | [src/shared/status.ts](../src/shared/status.ts) | Qbao | Kras (admin) |
-| `FaultInjector` | [src/transport/fault-injector.ts](../src/transport/fault-injector.ts) | Qbao | Kras (HTTP admin gọi vào) |
-| `ForwardPort` (forward, whoIsGM) | [src/transport/forward.port.ts](../src/transport/forward.port.ts) | Qbao | Kras (`CommandForwarder`) |
-| `SnapshotPort`, `ProcessedLookup`, `StateHashProvider` | [src/replication/hooks.port.ts](../src/replication/hooks.port.ts) | Qbao | Kras (cài hook, gọi snapshot) |
+| `FaultInjector` | [src/shared/fault-injector.port.ts](../src/shared/fault-injector.port.ts) | Qbao | Kras (HTTP admin gọi vào) |
+| `ForwardPort` (forward, whoIsGM) | [src/shared/forward.port.ts](../src/shared/forward.port.ts) | Qbao | Kras (`CommandForwarder`) |
+| `SnapshotPort`, `ProcessedLookup`, `StateHashProvider` | [src/shared/hooks.port.ts](../src/shared/hooks.port.ts) | Qbao | Kras (cài hook, gọi snapshot) |
 | `startCore` / `Core` | [src/bootstrap/core.ts](../src/bootstrap/core.ts) | Qbao | `main.ts`, Kras (`attach(core)`) |
 | `createApp` / `App` / `GameHooks` | [src/bootstrap/app.ts](../src/bootstrap/app.ts) | Kras | `main.ts`, Qbao (`ClusterHarness`) |
 
@@ -49,6 +49,7 @@ Chỉ sửa file của mình. Cần đổi file của người kia → nhắn tr
 
 | Đường dẫn | Qbao | Kras |
 |---|---|---|
+| `src/shared/**` (mọi hợp đồng) | PR `chore/contracts-...` riêng, người kia approve | PR `chore/contracts-...` riêng, người kia approve |
 | `src/transport/**`, `src/cluster/**` | ✅ | |
 | `src/replication/**` | ✅ (trừ `fake-action-log.ts`) | `fake-action-log.ts` |
 | `src/bootstrap/core.ts` | ✅ | |
@@ -60,7 +61,7 @@ Chỉ sửa file của mình. Cần đổi file của người kia → nhắn tr
 | `test/integration/game-*.spec.ts`, `failover-phase.spec.ts`, `retry.spec.ts` | | ✅ |
 | `scripts/admin/status.ts`, `scripts/merge-logs.ts` | ✅ | |
 | `scripts/admin/index.ts`, `scripts/admin/faults.ts`, `scripts/client-cli.ts`, `scripts/bots.ts`, `Dockerfile`, `docker-compose.yml` | | ✅ |
-| `src/main.ts`, hợp đồng, `test/architecture/**`, `scripts/check-coverage.mjs`, `package.json` | PR `chore/...` riêng, cả hai đồng ý | |
+| `src/main.ts`, `test/architecture/**`, `scripts/check-coverage.mjs`, `package.json` | PR `chore/...` riêng, cả hai đồng ý | |
 
 `package.json`: thêm thư viện → PR `chore/deps` riêng, nhỏ, merge ngay, người kia rebase. Không thêm thư viện trong PR tính năng.
 
@@ -88,7 +89,7 @@ lý tưởng < 300 dòng); merge vào `dev` trong ngày, không để branch s�
 
 | Mốc | Ngày | Điều kiện đạt | Ai |
 |---|---|---|---|
-| M0 Kickoff | 2/12 | Repo, docs, hợp đồng chốt (kể cả `forward.port.ts`, `hooks.port.ts`, bootstrap); `npm run test:ci` xanh | Cả hai |
+| M0 Kickoff | 2/12 | Repo, docs, hợp đồng chốt (kể cả toàn bộ `src/shared/`, bootstrap); `npm run test:ci` xanh | Cả hai |
 | M1 Lõi chạy riêng | 5/12 tối | Qbao: 5 node InMemory bầu được GM, commit entry giả, CT-01/02 xanh. Kras: ván đầy đủ trên FakeActionLog + CLI 1 node | Mỗi người |
 | M2 Ghép + failover | 8/12 tối | Ván đầy đủ trên RaftActionLog, kill GM mỗi pha vẫn đúng (CT-08, CT-09, CT-10) | Cả hai |
 | M3 Demo + số liệu | 10/12 tối | Docker 5 node, admin tiêm lỗi, đo AV-01/AV-02/CON-04/PERF-01 có CSV | Cả hai |

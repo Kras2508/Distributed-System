@@ -8,9 +8,9 @@
  *  - Mọi node gọi onCommitted với cùng entry tại cùng offset.
  *  - propose() chỉ resolve sau khi entry đã commit (nằm trên đa số, FR-M4-03).
  */
-import type { NodeId } from '../shared/envelope';
-import type { Role } from '../shared/status';
-import type { EntryPayload, EntryType } from '../game/entries';
+import type { NodeId } from './envelope';
+import type { Role } from './status';
+import type { EntryPayload, EntryType } from './entries';
 
 export interface ProposedEntry<T extends EntryType = EntryType> {
   type: T;

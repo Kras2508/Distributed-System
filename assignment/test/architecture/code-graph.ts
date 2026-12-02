@@ -58,8 +58,9 @@ export function layerOf(file: string): string {
   return r.length > 1 ? r[0] : 'root';
 }
 
+/** File hợp đồng: mọi thứ trong src/shared/ (chỉ kiểu và interface, không có logic nghiệp vụ). */
 export function isPort(file: string): boolean {
-  return /\.port\.ts$/.test(file) || /src\/transport\/fault-injector\.ts$/.test(file.split(path.sep).join('/'));
+  return layerOf(file) === 'shared';
 }
 
 /** File chỉ là stub chưa cài đặt (còn `throw new Error('TODO ...')`). */

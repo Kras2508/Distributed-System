@@ -1,11 +1,5 @@
-/** Lamport clock (FR-M5-03). Owner: Kras (KR-01). Qbao dùng trong RpcClient/RpcServer. */
-export interface LogicalClock {
-  /** Sự kiện cục bộ hoặc gửi message: tăng và trả giá trị mới. */
-  tick(): number;
-  /** Nhận message mang `remote`: local = max(local, remote) + 1. */
-  onReceive(remote: number): number;
-  now(): number;
-}
+/** Lamport clock (FR-M5-03). Owner: Kras (KR-01). */
+import type { LogicalClock } from '../shared/clock.port';
 
 export class LamportClock implements LogicalClock {
   private value = 0;

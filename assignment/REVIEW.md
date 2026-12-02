@@ -25,8 +25,8 @@ Mức **Must-fix** chặn merge. Mức **Gợi ý** không chặn.
 16. Node cửa ngõ chỉ báo thành công khi `lastApplied ≥ offset` của ACK; retry giữ nguyên `requestId`.
 
 ## Must-fix: hợp đồng và kiến trúc
-17. `src/game/**` không import `transport/`, `cluster/`, `replication/` (trừ `action-log.port.ts`).
-18. Sửa file hợp đồng (`action-log.port.ts`, `envelope.ts`, `status.ts`, `entries.ts`, `fault-injector.ts`) phải nằm trong PR riêng và mô tả lý do.
+17. `src/game/**` chỉ import `src/shared/`; `src/shared/` không import tầng nào khác (test AT-L chặn).
+18. Sửa bất kỳ file nào trong `src/shared/` (hợp đồng) phải nằm trong PR riêng `chore/contracts-...` và mô tả lý do.
 19. Có unit test cho logic mới; tên test bắt đầu bằng ID trong docs/10 khi có. Code không có test cho thuật toán lõi = Must-fix.
 20. TypeScript strict: không `any` trong file hợp đồng; không `// @ts-ignore` không giải thích.
 

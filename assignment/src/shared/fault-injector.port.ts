@@ -1,5 +1,5 @@
 /** Tiêm lỗi ở tầng Transport (FR-M9-02). Owner: Qbao; HTTP admin của Kras gọi vào. */
-import type { NodeId } from '../shared/envelope';
+import type { NodeId } from './envelope';
 
 export interface FaultRules {
   /** 0..100 */

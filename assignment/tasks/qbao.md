@@ -14,8 +14,8 @@ Bạn chỉ sửa file trong bảng "Ai sở hữu file nào" ở [README.md](RE
 ---
 
 ## QB-00 · Chốt hợp đồng với Kras — 2/12 · cả hai
-- Duyệt [src/replication/action-log.port.ts](../src/replication/action-log.port.ts), [src/shared/envelope.ts](../src/shared/envelope.ts), [src/shared/status.ts](../src/shared/status.ts).
-- Duyệt cùng Kras [src/game/entries.ts](../src/game/entries.ts) (bạn chỉ cần biết `type` và `requestId/clientId/clientSeq`).
+- Duyệt [src/shared/action-log.port.ts](../src/shared/action-log.port.ts), [src/shared/envelope.ts](../src/shared/envelope.ts), [src/shared/status.ts](../src/shared/status.ts).
+- Duyệt cùng Kras [src/shared/entries.ts](../src/shared/entries.ts) (bạn chỉ cần biết `type` và `requestId/clientId/clientSeq`).
 - **Xong khi:** hai người cùng approve PR `chore/contracts`.
 
 ## QB-01 · Codec + TcpTransport — 3/12
@@ -37,7 +37,7 @@ Bạn chỉ sửa file trong bảng "Ai sở hữu file nào" ở [README.md](RE
 | ☐ | `QB-01b` TcpTransport: server, socket đi ra, nối lại backoff, gọi FaultInjector | 2.5 | UT-M1-04 |
 
 ## QB-02 · InMemoryNetwork + FaultInjector — 3/12
-- **File:** `src/transport/in-memory-transport.ts`, `src/transport/fault-injector.ts`
+- **File:** `src/transport/in-memory-transport.ts`, `src/transport/fault-injector.ts` (lớp cài `FaultInjectorPort` trong [src/shared/fault-injector.port.ts](../src/shared/fault-injector.port.ts))
 - **FR:** M1-09; NFR-MNT-01
 - **Làm:** `InMemoryNetwork.register(id, transport)`, `deliver(from, to, env)` qua `setTimeout(delay)`; `partition(groups)`, `heal()`, `setDrop(pct)`, `setDelay(ms)`; random có seed (để test lặp lại được). `FaultInjector` dùng chung cho TCP: `dropRate`, `delayMs`, `reachable: Set<number> | null`, `paused`.
 - **Test bắt buộc:** UT-M1-03 `test/unit/transport/in-memory-transport.spec.ts`, UT-M1-05 `test/unit/transport/fault-injector.spec.ts`.
@@ -57,8 +57,8 @@ Bạn chỉ sửa file trong bảng "Ai sở hữu file nào" ở [README.md](RE
   - `RpcClient.call(to, type, payload, timeoutMs)`: sinh `requestId`, gắn `term` hiện tại và `lamport = clock.tick()`, chờ reply có `replyTo` khớp; timeout → reject `RpcTimeout`.
   - `RpcServer.register(type, handler)`: khi nhận → `clock.onReceive(env.lamport)` → **quy tắc term** (docs/08 §8.1) → gọi handler → gửi reply.
   - Stub có kiểu: `ElectionStub.requestVote`, `ReplicationStub.appendEntries`; `ForwardStub implements ForwardPort`
-    ([src/transport/forward.port.ts](../src/transport/forward.port.ts) — hợp đồng đã chốt, Kras code KR-05 trên bản giả của nó).
-- **Không chờ ai:** nhận `LogicalClock` (interface trong `src/clock/lamport.ts`) qua constructor; test dùng clock giả
+    ([src/shared/forward.port.ts](../src/shared/forward.port.ts) — hợp đồng đã chốt, Kras code KR-05 trên bản giả của nó).
+- **Không chờ ai:** nhận `LogicalClock` (interface trong `src/shared/clock.port.ts`) qua constructor; test dùng clock giả
   `{tick: () => 0, onReceive: () => 0, now: () => 0}`. Khi KR-01 merge thì bootstrap truyền bản thật.
 - **Test bắt buộc:** UT-M1-02 `test/unit/transport/rpc.spec.ts` (dùng InMemory transport + fake timer; có case reply muộn và `forward` timeout → `{ok:false, reason:'TIMEOUT'}`).
 
@@ -138,7 +138,7 @@ Bạn chỉ sửa file trong bảng "Ai sở hữu file nào" ở [README.md](RE
     trả `Core`. Đây là chỗ duy nhất được `new` lớp hạ tầng (test AT-L-04). `src/main.ts` đã xong, không ai sửa.
   - `RaftActionLog implements ActionLogPort`: `propose()` trên GM → append + chờ commit → resolve `{offset, term}`; trên backup → reject `NOT_LEADER{leaderId}` (việc forward là của Kras ở `CommandForwarder`).
   - `ForwardHandler` (chạy trên GM): nhận `Forward`; nếu `requestId` đang chờ commit → gắn vào cùng promise (không append lần hai); nếu đã commit → gọi `deps.lookupProcessed(requestId)` (kiểu `ProcessedLookup` trong
-    [src/replication/hooks.port.ts](../src/replication/hooks.port.ts); Kras cài, bạn test bằng hàm giả) và trả kết quả cũ.
+    [src/shared/hooks.port.ts](../src/shared/hooks.port.ts); Kras cài, bạn test bằng hàm giả) và trả kết quả cũ.
   - `WhoIsGM` trả `{leaderId, term}` từ state hiện tại.
 - **Test bắt buộc:** UT-M4-05 `test/unit/replication/raft-action-log.spec.ts`, `forward.handler.spec.ts`.
 - **Xong khi:** UT-M4-05 xanh; CT-08 (Kras viết trên harness của bạn) chạy được với `RaftActionLog`.

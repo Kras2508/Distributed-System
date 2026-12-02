@@ -3,7 +3,7 @@
  * Kras dùng trong `CommandForwarder` (KR-05) và viết test bằng bản giả cài interface này,
  * không cần chờ RpcClient thật.
  */
-import type { ForwardArgs, ForwardReply, NodeId, WhoIsGMReply } from '../shared/envelope';
+import type { ForwardArgs, ForwardReply, NodeId, WhoIsGMReply } from './envelope';
 
 export interface ForwardPort {
   /** Gửi lệnh cho GM `to`; timeout → reply `{ok:false, reason:'TIMEOUT'}`, không ném lỗi. */

@@ -3,10 +3,10 @@
  * Chỉ file trong src/bootstrap/ và src/main.ts được `new` các lớp hạ tầng cụ thể
  * (TcpTransport, LogStore, MetaStore, RaftActionLog, ...). Kiểm bởi test/architecture.
  */
-import type { ActionLogPort } from '../replication/action-log.port';
-import type { ProcessedLookup, SnapshotPort, StateHashProvider } from '../replication/hooks.port';
-import type { FaultInjectorPort } from '../transport/fault-injector';
-import type { ForwardPort } from '../transport/forward.port';
+import type { ActionLogPort } from '../shared/action-log.port';
+import type { ProcessedLookup, SnapshotPort, StateHashProvider } from '../shared/hooks.port';
+import type { FaultInjectorPort } from '../shared/fault-injector.port';
+import type { ForwardPort } from '../shared/forward.port';
 import type { NodeStatus } from '../shared/status';
 
 export interface CoreDeps {

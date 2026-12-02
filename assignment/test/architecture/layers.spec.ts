@@ -3,32 +3,35 @@
  * Xem docs/03-architecture.md §3.3 và CONTRIBUTING.md. Lỗi in ra: file → import vi phạm → lý do.
  */
 import * as path from 'node:path';
-import { SRC, codeWithoutComments, importCycles, isPort, layerOf, listTs, localImports, rel } from './code-graph';
+import { SRC, codeWithoutComments, importCycles, layerOf, listTs, localImports, rel } from './code-graph';
 
 type Rule = (target: string) => boolean;
 const inLayer = (...layers: string[]): Rule => (t) => layers.includes(layerOf(t));
-const portOf = (...layers: string[]): Rule => (t) => layers.includes(layerOf(t)) && isPort(t);
 const file = (relPath: string): Rule => (t) => rel(t) === relPath;
 
-/** Tầng → những gì được phép import. Mọi thứ khác là vi phạm. */
+/**
+ * Tầng → những gì được phép import. Mọi thứ khác là vi phạm.
+ * Mọi hợp đồng (interface, kiểu dữ liệu) nằm ở src/shared/ và ai cũng được import; shared không import tầng nào.
+ */
 const ALLOWED: Record<string, Rule[]> = {
-  shared: [inLayer('shared'), portOf('replication', 'transport'), file('src/game/entries.ts')],
+  shared: [inLayer('shared')],
   clock: [inLayer('clock', 'shared')],
   transport: [inLayer('transport', 'shared', 'clock')],
-  cluster: [inLayer('cluster', 'transport', 'shared', 'clock'), file('src/replication/log-store.ts'), portOf('replication')],
-  replication: [inLayer('replication', 'cluster', 'transport', 'shared', 'clock'), file('src/game/entries.ts')],
-  game: [inLayer('game', 'shared'), portOf('replication')],
-  gateway: [inLayer('gateway', 'game', 'shared', 'clock'), portOf('replication', 'transport', 'cluster'), file('src/transport/stubs.ts')],
-  admin: [inLayer('admin', 'shared'), portOf('replication', 'transport', 'cluster')],
-  stats: [inLayer('stats', 'shared'), portOf('replication', 'transport'), file('src/transport/stubs.ts'), file('src/game/entries.ts')],
+  cluster: [inLayer('cluster', 'transport', 'shared', 'clock'), file('src/replication/log-store.ts')],
+  replication: [inLayer('replication', 'cluster', 'transport', 'shared', 'clock')],
+  game: [inLayer('game', 'shared')],
+  gateway: [inLayer('gateway', 'game', 'shared', 'clock')],
+  admin: [inLayer('admin', 'shared')],
+  stats: [inLayer('stats', 'shared')],
   bootstrap: [() => true],
   root: [() => true],
 };
 
 const WHY: Record<string, string> = {
-  game: 'game chỉ được biết ActionLogPort/hooks.port, không biết mạng hay replication (docs/03 §3.3, checklist #17)',
-  gateway: 'gateway chỉ dùng interface (*.port.ts, stubs.ts) của lõi cụm, không dùng lớp cụ thể (DIP)',
-  admin: 'admin chỉ dùng interface của lõi cụm (FaultInjectorPort, NodeStatus) (DIP)',
+  shared: 'shared chỉ chứa hợp đồng, không được biết tầng nào khác (nếu cần kiểu của tầng khác thì kiểu đó thuộc về shared)',
+  game: 'game chỉ được biết src/shared, không biết mạng hay replication (docs/03 §3.3, checklist #17)',
+  gateway: 'gateway chỉ dùng interface trong src/shared của lõi cụm, không dùng lớp cụ thể (DIP)',
+  admin: 'admin chỉ dùng interface trong src/shared (FaultInjectorPort, NodeStatus) (DIP)',
   transport: 'transport là tầng thấp nhất, không được biết tầng trên',
   clock: 'clock là tiện ích độc lập',
 };
@@ -78,6 +81,13 @@ describe('AT-L Quy tắc tầng', () => {
         bad.push(`${rel(f)}: new ${m[1]}(...) — nhận qua constructor dạng interface, để bootstrap tạo`);
       }
     }
+    expect(bad).toEqual([]);
+  });
+
+  it('AT-L-06 src/shared/ chỉ là hợp đồng: không import package ngoài hay node:*, không I/O (để dùng lại cho dự án khác)', () => {
+    const bad = listTs(path.join(SRC, 'shared'))
+      .filter((f) => /from\s+['"](?!\.)[^'"]+['"]/.test(codeWithoutComments(f)))
+      .map((f) => `${rel(f)}: import package ngoài/node:* — shared chỉ chứa kiểu và interface`);
     expect(bad).toEqual([]);
   });
 
