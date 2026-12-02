@@ -78,3 +78,17 @@ Mức độ: `🔴 Must-fix` (chặn merge), `🟡 Gợi ý` (không chặn). M�
 
 **Đã kiểm:** checklist #1–8, 17–20 (các mục khác không liên quan PR này).
 ```
+
+## Chương lý thuyết để trích dẫn (theo slide môn học)
+
+| Chủ đề | Chương |
+|---|---|
+| Kiến trúc, trong suốt (transparency) | Ch1 |
+| RPC, marshalling, stub/skeleton, at-least-once | Ch2 |
+| Đồng hồ logic Lamport/vector, checkpoint + message logging | Ch4 |
+| ACID, giao dịch | Ch6 |
+| 2PC, sharding vs replication, Paxos Commit | Ch7 |
+| Bầu leader (Bully, ring) | Ch8 |
+| Consensus, Raft, FLP, CAP, total order broadcast, state machine replication | Ch9 |
+| Fault tolerance, exactly-once = retry + dedup, read-your-writes | Ch10 |
+| Barrier, đồng bộ hoá | Ch11 |

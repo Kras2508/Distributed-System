@@ -43,7 +43,7 @@ jobs:
             Người đọc review là sinh viên đang học; mục tiêu là để họ HIỂU lỗi và tự sửa được.
 
             Việc cần làm:
-            1. `gh pr view`, `gh pr diff`, `gh pr checks` để hiểu thay đổi và trạng thái CI.
+            1. `gh pr view`, `gh pr diff` để hiểu thay đổi; mcp__github_ci__get_ci_status để xem CI.
                Đọc thêm code xung quanh (Read/Grep) khi cần để chắc chắn lỗi là thật.
             2. Kiểm tra theo assignment/REVIEW.md. Chỉ báo vấn đề có thật, có căn cứ trong code.
             3. Với MỖI lỗi, comment inline đúng dòng bằng
@@ -51,12 +51,15 @@ jobs:
                "Cách viết một lỗi" trong assignment/REVIEW.md: mức độ, vấn đề, kịch bản gây sai cụ thể
                (trạng thái/đầu vào → kết quả sai), vì sao sai (mục checklist, FR, ADR, chương lý thuyết),
                cách sửa kèm đoạn code (dùng khối ```suggestion khi sửa gọn trong vài dòng), và test nên thêm.
-            4. Nếu CI đỏ: đọc log lỗi (`gh run view --log-failed`), giải thích nguyên nhân và cách sửa
+            4. Nếu CI đỏ: đọc log bằng mcp__github_ci__get_workflow_run_details và
+               mcp__github_ci__download_job_log, giải thích nguyên nhân và cách sửa
                trong comment tổng kết.
             5. Cuối cùng đăng ĐÚNG MỘT comment tổng kết bằng `gh pr comment`, tiếng Việt, theo mẫu
                "Comment tổng kết" trong assignment/REVIEW.md. Dòng đầu tiên phải là
                "✅ OK — sẵn sàng merge" (không có Must-fix và CI xanh) hoặc "❌ Cần sửa".
                Khi "❌ Cần sửa", nhắc @${{ github.event.pull_request.user.login }}.
             Không approve, không request changes, không push code, không merge.
+          additional_permissions: |
+            actions: read
           claude_args: |
-            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr checks:*),Bash(gh run view:*),Read,Grep,Glob"
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),mcp__github_ci__get_ci_status,mcp__github_ci__get_workflow_run_details,mcp__github_ci__download_job_log,Read,Grep,Glob"
