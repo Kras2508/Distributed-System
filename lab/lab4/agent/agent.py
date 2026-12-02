@@ -46,7 +46,7 @@ def _env(key, default):
     return default
 
 
-IP_FEDORA = _env("IP_FEDORA", "localhost")
+IP_FEDORA = _env("HOST_FEDORA", "") or _env("IP_FEDORA", "localhost")  # ưu tiên tên máy (HOST_FEDORA)
 
 CONFIG_PREFIX = "/monitor/config/"
 

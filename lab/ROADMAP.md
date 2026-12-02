@@ -51,9 +51,12 @@ Mỗi máy có file **`lab/.env`** riêng (không đưa lên git). Mẫu là `la
 ```bash
 IP_FEDORA=10.186.147.188     # IP Fedora (master)
 IP_WORKER=10.186.147.155     # IP VM worker
+HOST_FEDORA=fedora            # tên máy, dùng cho ssh/sync/client/agent (có trong /etc/hosts)
+HOST_WORKER=worker
 WORKER_USER=qbao             # user SSH của worker
 ```
 - `setup_venv.sh` tự tạo `.env` từ mẫu nếu chưa có. Mở ra sửa IP: `nano ~/Project/DS/lab/.env`. 🟣 Fedora đã có sẵn file với IP hiện tại.
+- **Hai loại biến:** `HOST_*` là **tên máy** (`fedora`, `worker`), dùng cho `ssh`, `sync.sh` và mặc định của `client.py`/`agent.py`/`server.py`/`etcd_config.py`. `IP_*` vẫn cần cho `master-rebuild.sh`, `worker-rebuild.sh`, `check.sh` vì chúng ghi `/etc/hosts` và chạy `kubeadm`. Đổi mạng thì sửa `IP_*`, tên máy không đổi. Tên chỉ dùng được sau khi `/etc/hosts` có `fedora` và `worker` (bước 1.5, hoặc do `*-rebuild.sh` ghi).
 - **Mọi thứ tự đọc file này:** `master-rebuild.sh`, `worker-rebuild.sh`, `check.sh`, `sync.sh`, `client.py`/`agent.py` (mặc định `--server IP_FEDORA:50051 --etcd IP_FEDORA:32379`), `server.py` Lab 3, `tools/etcd_config.py`. Không cần gõ IP trong lệnh nữa. Vẫn truyền `--server ...` được nếu muốn ghi đè.
 - **Đổi mạng:** sửa `lab/.env` trên Fedora, rồi `bash sync.sh`. Lần đầu (worker chưa có `.env`) sync sẽ chép luôn `.env` sang. Những lần sau, mỗi máy giữ `.env` riêng, nên sửa `.env` trên worker bằng tay (hoặc xóa nó rồi sync lại).
 - `bash lab4/k8s/check.sh` báo `!!` nếu IP trong `.env` khác IP thật của máy.

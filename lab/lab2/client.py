@@ -42,7 +42,7 @@ def _env(key, default):
     return default
 
 
-IP_FEDORA = _env("IP_FEDORA", "localhost")
+IP_FEDORA = _env("HOST_FEDORA", "") or _env("IP_FEDORA", "localhost")  # ưu tiên tên máy (HOST_FEDORA)
 
 CHANNEL_OPTIONS = [
     ("grpc.keepalive_time_ms", 10000),      # phát hiện server chết/mất mạng trong ~15s
