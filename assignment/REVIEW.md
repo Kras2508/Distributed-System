@@ -36,8 +36,9 @@ Mức **Must-fix** chặn merge. Mức **Gợi ý** không chặn.
 
 ## Comment review (một comment duy nhất ở cuối PR)
 
-Không comment inline. Mọi lỗi nằm trong một comment, đủ chi tiết để người nhận **hiểu vì sao sai** và
-**tự sửa** được. Mức độ: `🔴 Must-fix` (chặn merge), `🟡 Gợi ý` (không chặn).
+Không comment inline. Mọi lỗi nằm trong một comment, đủ chi tiết để người nhận **hiểu vì sao sai** rồi
+**tự tìm cách sửa**. **Không viết cách sửa, không viết code sửa, không viết sẵn test** (tiết kiệm quota,
+và để người làm tự học). Mức độ: `🔴 Must-fix` (chặn merge), `🟡 Gợi ý` (không chặn).
 
 ````markdown
 ❌ Cần sửa        ← hoặc: ✅ OK — sẵn sàng merge
@@ -51,7 +52,7 @@ Không comment inline. Mọi lỗi nằm trong một comment, đủ chi tiết �
 | 1 | 🔴 | assignment/src/cluster/consensus.ts:88 | votedFor chưa fsync | 2 GM cùng term |
 | 2 | 🟡 | ... | ... | ... |
 
-**CI:** xanh / đỏ (nếu đỏ: nguyên nhân + cách sửa).
+**CI:** xanh / đỏ (nếu đỏ: lỗi nào gây ra).
 
 ---
 
@@ -66,27 +67,18 @@ Không comment inline. Mọi lỗi nằm trong một comment, đủ chi tiết �
 **Vì sao sai:** an toàn của bầu cử dựa vào "mỗi node một phiếu mỗi term"; phiếu chỉ còn giá trị qua crash
 nếu đã nằm trên đĩa (giả định A1).
 
-**Cách sửa:**
-```ts
-this.votedFor = args.candidateId;
-await this.meta.save();          // fsync trước khi trả lời
-this.timer.reset();
-return { granted: true };
-```
-
-**Test nên thêm:** UT-M3-03 — mock `fs`, khẳng định `fsync` được gọi trước khi reply resolve.
-
 ### 2. 🟡 ...
 
 ---
 
-**Thứ tự sửa đề xuất:** 1 → 2 → chạy `npm test`.
 **Đã kiểm:** checklist #1–8, 17–20 (các mục khác không liên quan PR này).
 
 _Reviewed by Claude Haiku — model chọn tự động theo file thay đổi (assignment/REVIEW.md)._
 ````
 
-Gợi ý 🟡 có thể viết ngắn (2–3 dòng); lỗi 🔴 phải đủ 5 mục.
+Lỗi 🔴 viết đủ 3 mục: **Vấn đề** (ở đâu, code đang làm gì), **Kịch bản gây sai** (trạng thái/đầu vào cụ thể
+→ kết quả sai), **Vì sao sai** (mục checklist, FR, ADR, chương). Gợi ý 🟡 chỉ 1–2 dòng.
+Thiếu test thì ghi "thiếu test cho trường hợp X" như một lỗi, không viết test hộ.
 
 ## Chọn model reviewer (tiết kiệm quota)
 

@@ -94,11 +94,12 @@ jobs:
                Với REVIEW TIER = haiku (chỉ tài liệu): kiểm tra nội dung có mâu thuẫn với thiết kế,
                link hỏng, số liệu/ID sai; không soi văn phong.
             3. Nếu CI đỏ: đọc log bằng mcp__github_ci__get_workflow_run_details và
-               mcp__github_ci__download_job_log, giải thích nguyên nhân và cách sửa.
+               mcp__github_ci__download_job_log, chỉ ra lỗi nào làm CI đỏ và vì sao.
             4. Đăng ĐÚNG MỘT comment bằng `gh pr comment` (tiếng Việt), theo mẫu "Comment review"
                trong assignment/REVIEW.md: dòng đầu là "✅ OK — sẵn sàng merge" (không có Must-fix
                và CI xanh) hoặc "❌ Cần sửa"; sau đó bảng tóm tắt; sau đó phân tích CHI TIẾT từng lỗi
-               (vấn đề, kịch bản gây sai, vì sao sai, cách sửa có code, test nên thêm).
+               (vấn đề, kịch bản gây sai, vì sao sai). KHÔNG viết cách sửa, KHÔNG viết code sửa,
+               KHÔNG viết sẵn test: tác giả tự sửa. Viết gọn, không lặp lại nội dung giữa bảng và chi tiết.
                Khi "❌ Cần sửa", nhắc @${{ github.event.pull_request.user.login }}.
                Dòng thứ hai của comment phải đúng nguyên văn:
                "🤖 Reviewer: **${{ steps.route.outputs.name }}** · ${{ steps.route.outputs.lines }} dòng thay đổi"
