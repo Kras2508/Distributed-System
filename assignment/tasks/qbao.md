@@ -6,6 +6,11 @@ mục 5–6 thiết kế v2, và bài báo Raft (Ongaro & Ousterhout 2014) mục
 
 Branch: `qb/<task-id>-<tên-ngắn>`, ví dụ `qb/05-election`.
 
+**Mọi task có code đều phải kèm test** (mục "Test bắt buộc"), tên test bắt đầu bằng ID, đặt đúng thư mục
+`test/unit/<tầng>/` hoặc `test/integration/`. CI chạy `npm run test:ci`: test kiến trúc AT-* + coverage
+≥ 80% dòng cho mỗi file trong `src/{transport,cluster,replication}`. Thiếu test → CI đỏ, Claude báo ❌.
+Bạn chỉ sửa file trong bảng "Ai sở hữu file nào" ở [README.md](README.md#ai-sở-hữu-file-nào); cần sửa file của Kras → nhắn trước.
+
 ---
 
 ## QB-00 · Chốt hợp đồng với Kras — 2/12 · cả hai
@@ -20,14 +25,15 @@ Branch: `qb/<task-id>-<tên-ngắn>`, ví dụ `qb/05-election`.
   - `LengthPrefixCodec`: `encode(env) → Buffer` (`writeUInt32BE` + JSON); `Decoder.push(chunk) → Envelope[]` giữ buffer dở dang; từ chối frame > 4 MB.
   - `TcpTransport implements TransportPort`: `net.createServer` trên `rpcPort`; mỗi peer một socket đi ra, tự nối lại backoff 100 ms → 1 s; nhận envelope từ bất kỳ socket nào.
   - Mọi message đi qua `FaultInjector.shouldDeliver(from, to)` trước khi gửi **và** khi nhận.
-- **Test:** UT-M1-01 (nhiều frame trong một chunk, frame bị cắt đôi).
+- **Test bắt buộc:** UT-M1-01 `test/unit/transport/codec.spec.ts` (nhiều frame trong một chunk, frame bị cắt đôi, frame > 4 MB);
+  UT-M1-04 `test/unit/transport/tcp-transport.spec.ts` (cổng 0 trên loopback, không dùng cổng cố định).
 - **Xong khi:** 2 tiến trình gửi 10 000 envelope cho nhau không mất, không lỗi parse.
 
 ## QB-02 · InMemoryNetwork + FaultInjector — 3/12
 - **File:** `src/transport/in-memory-transport.ts`, `src/transport/fault-injector.ts`
 - **FR:** M1-09; NFR-MNT-01
 - **Làm:** `InMemoryNetwork.register(id, transport)`, `deliver(from, to, env)` qua `setTimeout(delay)`; `partition(groups)`, `heal()`, `setDrop(pct)`, `setDelay(ms)`; random có seed (để test lặp lại được). `FaultInjector` dùng chung cho TCP: `dropRate`, `delayMs`, `reachable: Set<number> | null`, `paused`.
-- **Test:** UT-M1-03.
+- **Test bắt buộc:** UT-M1-03 `test/unit/transport/in-memory-transport.spec.ts`, UT-M1-05 `test/unit/transport/fault-injector.spec.ts`.
 - **Xong khi:** Kras có thể dựng 5 node trong test bằng 3 dòng: `const net = new InMemoryNetwork(seed); ...`.
 
 ## QB-03 · RpcClient / RpcServer / stub — 4/12
@@ -36,9 +42,11 @@ Branch: `qb/<task-id>-<tên-ngắn>`, ví dụ `qb/05-election`.
 - **Làm:**
   - `RpcClient.call(to, type, payload, timeoutMs)`: sinh `requestId`, gắn `term` hiện tại và `lamport = clock.tick()`, chờ reply có `replyTo` khớp; timeout → reject `RpcTimeout`.
   - `RpcServer.register(type, handler)`: khi nhận → `clock.onReceive(env.lamport)` → **quy tắc term** (docs/08 §8.1) → gọi handler → gửi reply.
-  - Stub có kiểu: `ElectionStub.requestVote`, `ReplicationStub.appendEntries`, `ForwardStub.forward`, `ForwardStub.whoIsGM`.
-- **Phụ thuộc:** KR-01 (`LamportClock`) — nếu chưa có, dùng tạm `{tick: () => 0, onReceive: () => 0}`.
-- **Test:** UT-M1-02.
+  - Stub có kiểu: `ElectionStub.requestVote`, `ReplicationStub.appendEntries`; `ForwardStub implements ForwardPort`
+    ([src/transport/forward.port.ts](../src/transport/forward.port.ts) — hợp đồng đã chốt, Kras code KR-05 trên bản giả của nó).
+- **Không chờ ai:** nhận `LogicalClock` (interface trong `src/clock/lamport.ts`) qua constructor; test dùng clock giả
+  `{tick: () => 0, onReceive: () => 0, now: () => 0}`. Khi KR-01 merge thì bootstrap truyền bản thật.
+- **Test bắt buộc:** UT-M1-02 `test/unit/transport/rpc.spec.ts` (dùng InMemory transport + fake timer; có case reply muộn và `forward` timeout → `{ok:false, reason:'TIMEOUT'}`).
 
 ## QB-04 · MetaStore + LogStore có fsync — 4/12
 - **File:** `src/cluster/meta-store.ts`, `src/replication/log-store.ts`
@@ -46,7 +54,8 @@ Branch: `qb/<task-id>-<tên-ngắn>`, ví dụ `qb/05-election`.
 - **Làm:**
   - `MetaStore.save()`: ghi `meta.json.tmp` → `fh.sync()` → `rename` → fsync thư mục. `currentTerm` không bao giờ giảm (assert).
   - `LogStore`: nạp `log.jsonl` khi khởi động (bỏ dòng cuối nếu dở dang do crash); `append(entries)` dùng `appendFile` + `fh.sync()`; `truncateFrom(offset)` ghi lại toàn bộ file tạm rồi `rename` (log nhỏ, chấp nhận O(n)); offset bắt đầu từ 1, `termAt(0) = 0`.
-- **Test:** UT-M3-03, UT-M4-01 (kill giữa chừng: tạo file có dòng cuối cắt dở).
+- **Test bắt buộc:** UT-M3-03 `test/unit/cluster/meta-store.spec.ts`; UT-M4-01 `test/unit/replication/log-store.spec.ts`
+  (kill giữa chừng: tạo file có dòng cuối cắt dở). Dùng thư mục tạm `fs.mkdtemp`, xoá sau test.
 
 ## QB-05 · Bầu GM theo term — 5/12 ⭐
 - **File:** `src/cluster/election-timer.ts`, `src/cluster/consensus.ts`
@@ -57,7 +66,8 @@ Branch: `qb/<task-id>-<tên-ngắn>`, ví dụ `qb/05-election`.
   - `handleRequestVote`: 3 điều kiện (term, chưa bầu ai khác, log đủ mới — so `lastLogTerm` trước rồi `lastLogOffset`); chấp thuận → `votedFor = c`, **await fsync**, reset timer, rồi mới trả lời.
   - Check-quorum: GM ghi lần cuối nghe từng peer; mỗi election timeout nếu < đa số (tính cả mình) → `stepDown()` và phát `onRoleChanged`.
   - `onRoleChanged` cho Kras biết GM / "đang chờ".
-- **Test:** UT-M3-01, UT-M3-02, CT-01, CT-03 (kịch bản 7.7), CT-05.
+- **Test bắt buộc:** UT-M3-01, UT-M3-02, UT-M3-04 `test/unit/cluster/consensus.spec.ts`, `election-timer.spec.ts`;
+  CT-01, CT-03 (kịch bản 7.7), CT-05 `test/integration/election.spec.ts`.
 - **Xong khi:** 1 000 lần chạy CT-01 với seed khác nhau đều có đúng 1 GM / term.
 
 ## QB-06 · AppendEntries, commit theo term, NoOp — 5/12 ⭐
@@ -69,38 +79,62 @@ Branch: `qb/<task-id>-<tên-ngắn>`, ví dụ `qb/05-election`.
   - `advanceCommit()`: quy tắc docs/08 §8.1 (chỉ entry `term == currentTerm`). Commit xong → `applyCommitted()` gọi lần lượt các handler `onCommitted` theo offset tăng dần, **không bao giờ bỏ qua hay lặp offset**.
   - Backup: quy tắc 7 bước docs/08 §8.1.
   - `ready` = NoOp của term mình đã commit. `propose()` khi chưa `ready` → reject `NOT_READY`.
-- **Test:** UT-M4-02, UT-M4-03, CT-02, CT-04, CT-06.
+- **Test bắt buộc:** UT-M4-02, UT-M4-03 `test/unit/replication/replication.spec.ts` (UT-M4-03 dựng đúng Hình 8 Raft);
+  CT-02, CT-04, CT-06 `test/integration/replication.spec.ts`.
 
 ## QB-07 · RaftActionLog + Forward + WhoIsGM — 6/12 · ghép với Kras
 - **File:** `src/replication/raft-action-log.ts`, `src/replication/forward.handler.ts`
 - **FR:** M1-05, M1-08, M4-03, M4-07
 - **Làm:**
+  - `startCore()` trong [src/bootstrap/core.ts](../src/bootstrap/core.ts) (file của bạn): dựng transport, RPC, consensus, replication,
+    trả `Core`. Đây là chỗ duy nhất được `new` lớp hạ tầng (test AT-L-04). `src/main.ts` đã xong, không ai sửa.
   - `RaftActionLog implements ActionLogPort`: `propose()` trên GM → append + chờ commit → resolve `{offset, term}`; trên backup → reject `NOT_LEADER{leaderId}` (việc forward là của Kras ở `CommandForwarder`).
-  - `ForwardHandler` (chạy trên GM): nhận `Forward`; nếu `requestId` đang chờ commit → gắn vào cùng promise (không append lần hai); nếu đã commit → hỏi `GameStateMachine` qua callback `lookupProcessed(requestId)` (Kras cung cấp) và trả kết quả cũ.
+  - `ForwardHandler` (chạy trên GM): nhận `Forward`; nếu `requestId` đang chờ commit → gắn vào cùng promise (không append lần hai); nếu đã commit → gọi `deps.lookupProcessed(requestId)` (kiểu `ProcessedLookup` trong
+    [src/replication/hooks.port.ts](../src/replication/hooks.port.ts); Kras cài, bạn test bằng hàm giả) và trả kết quả cũ.
   - `WhoIsGM` trả `{leaderId, term}` từ state hiện tại.
-- **Xong khi:** CT-08 chạy cùng Kras.
+- **Test bắt buộc:** UT-M4-05 `test/unit/replication/raft-action-log.spec.ts`, `forward.handler.spec.ts`.
+- **Xong khi:** UT-M4-05 xanh; CT-08 (Kras viết trên harness của bạn) chạy được với `RaftActionLog`.
 
 ## QB-08 · Snapshot + khởi động lại — 7/12
-- **File:** `src/replication/snapshot-store.ts`, `src/main.ts` (phần bootstrap)
+- **File:** `src/replication/snapshot-store.ts` (`implements SnapshotPort` trong hooks.port.ts), `src/bootstrap/core.ts`
 - **FR:** M4-05, M4-06; NFR-FT-02
-- **Làm:** Kras gọi `snapshotStore.save({lastIncludedOffset, lastIncludedTerm, state, stateHash})` khi apply `PhaseStarted` (cuối pha trước). Khởi động: nạp snapshot (kiểm hash) → replay log từ `lastIncludedOffset + 1` tới `meta.commitOffset` qua `onCommitted` → vào Backup. Không cắt log.
-- **Test:** kịch bản 7.9 trên InMemory (node restart = tạo lại object từ cùng thư mục).
+- **Làm:** Kras gọi `core.snapshots.save({lastIncludedOffset, lastIncludedTerm, state, stateHash})` khi apply `PhaseStarted` (cuối pha trước). Khởi động: nạp snapshot (kiểm hash) → replay log từ `lastIncludedOffset + 1` tới `meta.commitOffset` qua `onCommitted` → vào Backup. Không cắt log.
+- **Test bắt buộc:** UT-M4-04 `test/unit/replication/snapshot-store.spec.ts`; CT-11 `test/integration/restart.spec.ts`
+  (kịch bản 7.9: node restart = tạo lại object từ cùng thư mục, hash phải bằng các node khác).
 
-## QB-09 · Kiểm tra bất biến + test cụm — 7–8/12
-- **File:** `test/integration/cluster-harness.ts`, `test/integration/*.spec.ts`
-- **Làm:** `ClusterHarness` dựng N node trên InMemoryNetwork với thư mục tạm; `assertInvariants()` 4 bất biến docs/10 §10.2; chạy sau mỗi tick trong mọi CT.
-- **Xong khi:** CT-01…06 xanh, mỗi CT chạy ≥ 50 seed trong CI cục bộ < 60 s.
+## QB-09a · API ClusterHarness — 5/12 tối (sớm, để Kras viết CT-08/09/10 song song)
+- **File:** `test/integration/cluster-harness.ts` (bạn sở hữu; Kras chỉ dùng, không sửa)
+- **Làm:** chốt chữ ký trước, cài dần sau:
+  ```ts
+  const h = new ClusterHarness({ n: 5, seed, makeApp });  // makeApp: (nodeId) => App, Kras truyền vào
+  await h.start(); await h.waitForLeader();
+  h.node(i).actionLog; h.leader(); h.kill(i); await h.restart(i); h.partition([[1,2],[3,4,5]]); h.heal();
+  await h.advance(ms);       // thời gian giả
+  h.assertInvariants();      // 4 bất biến docs/10 §10.2
+  ```
+- Bản đầu (5/12) chỉ cần `start/waitForLeader/kill/advance` (Raft chưa hoàn chỉnh cũng được); PR riêng, merge sớm để Kras viết CT-08/09/10.
+
+## QB-09b · Kiểm tra bất biến + test cụm — 7–8/12
+- **File:** `test/integration/*.spec.ts` của bạn (election, replication, partition, restart)
+- **Làm:** `assertInvariants()` chạy sau mỗi tick trong mọi CT của bạn.
+- **Test bắt buộc:** CT-01…06, CT-11; harness tự có test `test/integration/harness.spec.ts` (bất biến phải BẮT được
+  một log giả cố tình sai — chứng minh helper không luôn xanh).
+- **Xong khi:** mỗi CT chạy ≥ 50 seed, toàn bộ `npm test` < 60 s.
 
 ## QB-10 · Admin watch + gộp log Lamport — 9/12
-- **File:** `scripts/admin-cli.ts` (lệnh `status`, `watch`), `scripts/merge-logs.ts`
+- **File:** `src/admin/status-table.ts`, `src/admin/log-merger.ts` (logic, có test), `scripts/admin/status.ts` (lệnh `status`, `watch`),
+  `scripts/merge-logs.ts` (vỏ mỏng gọi logic). Không sửa `scripts/admin/index.ts`, `faults.ts` (của Kras).
 - **FR:** M5-04, M9-03
 - **Làm:** `watch` gọi `/status` 5 node mỗi 500 ms, in bảng (node, role, term, leader, commit, hash 8 ký tự), tô màu GM. `merge-logs` đọc `/log` của 5 node, sắp theo `(lamport, nodeId)`, in một dòng thời gian.
-- **Phụ thuộc:** KR-08 (HTTP admin).
+- **Không chờ KR-08:** code theo đặc tả `GET /status`, `GET /log` ở docs/08 §8.3 và kiểu `NodeStatus`; test bằng `fetch` giả.
+- **Test bắt buộc:** UT-M9-02 `test/unit/admin/log-merger.spec.ts`, `status-table.spec.ts`.
 
 ## QB-11 · Đo số liệu — 10/12
+- Không cần unit test (task đo). Script đo phải in seed và tham số để chạy lại được.
 - CH-01 (AV-01), CH-02 (AV-02), CH-03 (CON-03/04), CH-06, CH-07. Ghi `report/measurements.csv`, vẽ biểu đồ p50/p95.
 
 ## QB-12 · Báo cáo + slide — 10–12/12
+- Không có code, không cần test.
 - Viết các chương được giao trong [report/README.md](../report/README.md). Slide phần 3–6. Diễn tập demo bước 0, 3, 5, 6.
 
 ---

@@ -61,7 +61,8 @@ Hai người gặp nhau ở **một interface duy nhất**: [src/replication/act
 
 ```bash
 npm install
-npm test                          # unit test trên InMemoryTransport
+npm test                          # unit + cụm InMemory + test kiến trúc
+npm run test:ci                   # như CI: thêm cổng coverage
 docker compose up --build         # 5 node
 npm run client -- --node 2        # client CLI nối vào node 2
 npm run admin -- status           # vai trò/term/commitOffset từng node

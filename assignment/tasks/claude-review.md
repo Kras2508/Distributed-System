@@ -4,7 +4,7 @@
 feature branch (qb/..., kr/...) ──PR──► dev ──PR (chỉ Kras)──► main
                                         │
    GitHub Actions trên mỗi PR ◄─────────┘
-   ├─ WolfNet CI (job "test"): npm ci, typecheck, test   → bắt buộc xanh mới merge vào dev
+   ├─ WolfNet CI (job "test"): npm ci, typecheck, test:ci (test + kiến trúc + coverage)  → bắt buộc xanh mới merge vào dev
    └─ Claude PR Review (job "review"): chọn model theo file (Opus lõi consensus / Sonnet code > 80 dòng / Haiku còn lại),
          đọc diff theo REVIEW.md, đăng ĐÚNG MỘT comment ở cuối PR:
          "✅ OK — sẵn sàng merge" | "❌ Cần sửa" (+ @tác giả) + bảng lỗi + phân tích chi tiết từng lỗi
@@ -54,7 +54,7 @@ checklist: [REVIEW.md](../REVIEW.md), CI: [.github/workflows/wolfnet-ci.yml](../
 git switch dev && git pull
 git switch -c qb/05-election          # hoặc kr/03-night-resolver — luôn tách từ dev
 # ... code + test ...
-cd assignment && npm run typecheck && npm test
+cd assignment && npm run typecheck && npm run test:ci
 git add -A && git commit -m "feat(m3): vote once per term [QB-05]"
 git push -u origin qb/05-election
 gh pr create --base dev --title "[QB-05] Bầu GM theo term" --body "Task QB-05. FR M3-01..05. Test: UT-M3-01, CT-01, CT-03."

@@ -93,9 +93,15 @@ jobs:
             2. Kiểm tra theo assignment/REVIEW.md. Chỉ báo vấn đề có thật, có căn cứ trong code.
                Với REVIEW TIER = haiku (chỉ tài liệu): kiểm tra nội dung có mâu thuẫn với thiết kế,
                link hỏng, số liệu/ID sai; không soi văn phong.
-            3. Nếu CI đỏ: đọc log bằng mcp__github_ci__get_workflow_run_details và
-               mcp__github_ci__download_job_log, chỉ ra lỗi nào làm CI đỏ và vì sao.
-            4. Đăng ĐÚNG MỘT comment bằng `gh pr comment` (tiếng Việt), theo mẫu "Comment review"
+            3. PR có code trong src/: đọc CẢ test trong PR như đọc code (REVIEW.md #26–30).
+               Lấy danh sách ID test mà task yêu cầu (mục "Test bắt buộc" trong assignment/tasks/),
+               so với test có thật trong PR; với mỗi test chính, tự hỏi: expected có đúng FR/docs không,
+               đảo điều kiện chính trong code thì test có đỏ không. Ghi dòng "**Test:** yêu cầu … · có … · thiếu …".
+               Xét SOLID theo REVIEW.md #21–25 (luật tầng/thuần/kích thước đã do test AT-* kiểm, đừng lặp lại).
+            4. Nếu CI đỏ: đọc log bằng mcp__github_ci__get_workflow_run_details và
+               mcp__github_ci__download_job_log, chỉ ra lỗi nào làm CI đỏ và vì sao
+               (test AT-* đỏ = vi phạm kiến trúc/SOLID; "Coverage chưa đạt" = thiếu test cho file đó).
+            5. Đăng ĐÚNG MỘT comment bằng `gh pr comment` (tiếng Việt), theo mẫu "Comment review"
                trong assignment/REVIEW.md: dòng đầu là "✅ OK — sẵn sàng merge" (không có Must-fix
                và CI xanh) hoặc "❌ Cần sửa"; sau đó bảng tóm tắt; sau đó phân tích CHI TIẾT từng lỗi
                (vấn đề, kịch bản gây sai, vì sao sai). KHÔNG viết cách sửa, KHÔNG viết code sửa,

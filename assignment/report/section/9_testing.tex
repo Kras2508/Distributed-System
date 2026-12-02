@@ -1,5 +1,5 @@
 \section{Verification Plan}
-Testing has three levels: \textbf{unit} tests of pure functions (under one second), \textbf{in-process cluster} tests with five nodes on the in-memory transport and an injected clock, and \textbf{chaos} tests on five real Docker containers driven through the admin endpoints. Every test carries an ID so the report can cite it.
+Testing has three levels: \textbf{unit} tests of pure functions (under one second), \textbf{in-process cluster} tests with five nodes on the in-memory transport and an injected clock, and \textbf{chaos} tests on five real Docker containers driven through the admin endpoints. Every test carries an ID so the report can cite it. Architecture tests (AT-*) and a per-file coverage gate run in CI on every pull request: they enforce the layer rules of Section~\ref{sec:arch}, the purity of the game rules, size limits that flag single-responsibility violations, and that every implemented file has meaningful tests.
 
 \subsection{Unit tests}
 \begin{longtable}{>{\raggedright\arraybackslash}p{0.12\textwidth}>{\raggedright\arraybackslash}p{0.15\textwidth}>{\raggedright\arraybackslash}p{0.67\textwidth}}
@@ -10,12 +10,17 @@ Testing has three levels: \textbf{unit} tests of pure functions (under one secon
 UT-M1-01 & Codec & Several frames in one chunk; one frame split across two chunks \\
 UT-M1-02 & RpcClient & Replies matched by requestId; timeouts; late replies dropped \\
 UT-M1-03 & In-memory net & 100\% drop delivers nothing; partitions block both ways; heal restores \\
+UT-M1-04 & TcpTransport & Two real transports on loopback deliver 1000 envelopes; a restarted peer is reconnected \\
+UT-M1-05 & Fault injector & Drop, reachable set and pause block delivery in both directions; heal restores \\
 UT-M3-01 & Voting & Rejects a lower term; rejects a second candidate in the same term; re-grants the same candidate \\
 UT-M3-02 & Voting & Log comparison: higher last term wins over longer log; equal logs are granted \\
 UT-M3-03 & MetaStore & \code{votedFor} is fsynced before the reply (mocked file system, call order) \\
+UT-M3-04 & Timer, check-quorum & Timeout in [1500, 3000]\,ms; a GM that hears no majority for one timeout steps down \\
 UT-M4-01 & LogStore & Append, termAt, truncateFrom, reload; a half-written last line is discarded \\
 UT-M4-02 & AppendEntries & Mismatched prev $\rightarrow$ reject with conflictOffset; conflicting suffix truncated \\
 UT-M4-03 & Commit & An old-term entry is never committed by counting (Raft Figure~8) \\
+UT-M4-04 & Snapshots & Round trip; wrong hash discards the snapshot; a leftover temp file is ignored \\
+UT-M4-05 & Action log, forward & Backup throws NotLeader; a pending requestId is not appended twice; a committed one returns the stored result \\
 UT-M5-01 & Lamport & tick; onReceive $= \max + 1$ \\
 UT-M5-02 & clientSeq & seq $\leq$ max $\rightarrow$ STALE; same requestId $\rightarrow$ old result \\
 UT-M7-01 & Roles & Same seed and players $\rightarrow$ same roles; wolf count by player count \\
@@ -26,6 +31,14 @@ UT-M7-05 & Win & No wolves $\rightarrow$ villagers; wolves $\geq$ others $\right
 UT-M7-06 & apply & Actions after \code{PhaseClosed} rejected; second \code{NightResolved} ignored \\
 UT-M7-07 & apply, hash & Replaying a log twice gives the same hash; property test with 1000 random logs \\
 UT-M8-01 & Publisher & \code{player:X} events never reach Y; \code{game} never carries a living player's role \\
+UT-M8-02 & Forwarder & Propose on a ready GM, forward on a backup, retry with the same requestId after NOT\_LEADER; ack only once applied \\
+UT-M8-03 & Tokens, resume & Wrong token rejected; log holds only the hash; replay sends only permitted events after lastOffset \\
+UT-M8-04 & Fake log & Same contract as the real log: gap-free offsets, ordered callbacks, NotLeader on a backup \\
+UT-M6-01 & Phase controller & All actions in $\rightarrow$ close (all); deadline $\rightarrow$ close (timeout); nothing proposed before ready \\
+UT-M6-02 & Phase recovery & Each of the three half-finished states resumes with the right next entry \\
+UT-M6-03 & 2PC (Could) & All YES $\rightarrow$ COMMIT; any NO or timeout $\rightarrow$ ABORT \\
+UT-M9-01 & Admin API & Each endpoint calls the matching fault-injector method; bad input $\rightarrow$ 400 \\
+UT-M9-02 & Log merge, status & Merged log ordered by (lamport, nodeId); a dead node shows as down \\
 \bottomrule
 \end{longtable}
 
@@ -47,6 +60,7 @@ CT-07 & Full game on the fake log & Game reaches \code{GameEnded} \\
 CT-08 & Full game on the real log, GM killed every phase & Same result as CT-07 with the same seed and actions \\
 CT-09 & Kill the GM after \code{PhaseClosed}, before \code{NightResolved} & Exactly one \code{NightResolved} committed; result as without the fault \\
 CT-10 & Retry with the same requestId across 2 GMs & Exactly one entry in the log \\
+CT-11 & Restart one node from disk (snapshot + replay) & Catches up; same state hash as the others; no offset applied twice \\
 \bottomrule
 \end{tabularx}
 \caption{In-process cluster tests}

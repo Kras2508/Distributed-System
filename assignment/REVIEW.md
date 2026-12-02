@@ -30,6 +30,39 @@ Mức **Must-fix** chặn merge. Mức **Gợi ý** không chặn.
 19. Có unit test cho logic mới; tên test bắt đầu bằng ID trong docs/10 khi có. Code không có test cho thuật toán lõi = Must-fix.
 20. TypeScript strict: không `any` trong file hợp đồng; không `// @ts-ignore` không giải thích.
 
+## Must-fix: SOLID (phần máy không tự kiểm được)
+Test kiến trúc (`npm run test:arch`, file `test/architecture/`) đã tự chặn: import sai tầng, chu trình import,
+`new` lớp hạ tầng ngoài `src/bootstrap/` (AT-L-*), code không thuần trong `src/game` (AT-P-*), file > 300 dòng,
+lớp > 10 method public, interface > 8 method (AT-S-*). CI đỏ vì AT-* → chỉ ra luật nào và vì sao, không lặp lại.
+Reviewer kiểm thêm những điều sau, chỉ báo khi gây hậu quả cụ thể:
+
+21. **S — Một trách nhiệm:** một lớp vừa giữ trạng thái Raft vừa đọc/ghi socket hoặc file; luật game lẫn
+    với gửi Socket.IO; PhaseController tự tính kết quả đêm thay vì để `apply` làm. Hậu quả phải nêu được:
+    không test riêng được, hoặc đổi một phần buộc sửa phần kia.
+22. **O — Mở rộng không sửa:** thêm loại entry/vai/loại message mà phải sửa `switch` ở nhiều nơi ngoài
+    bảng xử lý chính (ví dụ `apply` dispatch theo `EntryType` thì thêm vai không được đụng transport).
+23. **L — Thay thế được:** `FakeActionLog`/`InMemoryTransport` và bản thật phải cùng ngữ nghĩa với port
+    (thứ tự `onCommitted`, ném `NotLeaderError`, `ready`). Fake "dễ dãi" hơn bản thật làm test xanh giả = Must-fix.
+24. **I — Interface nhỏ:** bên dùng không bị buộc phụ thuộc method nó không gọi; không nhét thêm method
+    vào `ActionLogPort` chỉ để phục vụ một chỗ.
+25. **D — Phụ thuộc trừu tượng:** module nhận port qua constructor; không tự `new` lớp hạ tầng, không
+    `import` lớp cài đặt của tầng khác (chỉ `*.port.ts`). Không dùng singleton/biến toàn cục để né việc truyền phụ thuộc.
+
+## Must-fix: chất lượng test case (đọc test như đọc code)
+Test kiến trúc đã tự chặn: file có logic mà không test nào import (AT-T-01), `it` không có `expect` (AT-T-02),
+`.only/.skip` (AT-T-03), tên thiếu ID (AT-T-04), test sai thư mục (AT-T-05); `test:ci` chặn coverage
+< 80% dòng ở lõi, < 70% phần khác. Reviewer kiểm điều máy không kiểm được:
+
+26. **Expected đúng spec:** giá trị mong đợi lấy từ FR/docs, không chép từ output hiện tại của code.
+    Ví dụ: hoà phiếu ngày → không ai bị treo (FR-M7), không phải "người đầu tiên". Expected sai = Must-fix, kể cả khi test xanh.
+27. **Test bắt được lỗi:** nếu đảo một điều kiện chính trong code (bỏ fsync, bỏ kiểm term, bỏ dedup), ít nhất
+    một test phải đỏ. Test chỉ kiểm "không ném lỗi", `toBeDefined()`, hoặc mock trả sẵn đáp án rồi kiểm lại chính mock = không có giá trị.
+28. **Đủ case biên trong docs/10 cho task:** liệt kê ID test mà task yêu cầu (file `tasks/`), đối chiếu với
+    test có trong PR; ID nào thiếu thì ghi "thiếu UT-… (trường hợp …)".
+29. **Tất định:** không phụ thuộc giờ thật, `setTimeout` thật, cổng mạng cố định hay thứ tự chạy test;
+    dùng fake timer / seed cố định. Test chập chờn = Must-fix.
+30. **Không sửa test cho xanh:** PR đổi expected của test cũ phải giải thích vì sao spec đổi.
+
 ## Gợi ý (không chặn)
 - Đặt tên, tách hàm, log thiếu `nodeId/term/lamport`, comment thừa, hiệu năng không ảnh hưởng demo.
 - Docs (`docs/`, `report/`) chưa cập nhật theo thay đổi thiết kế.
@@ -71,7 +104,9 @@ nếu đã nằm trên đĩa (giả định A1).
 
 ---
 
-**Đã kiểm:** checklist #1–8, 17–20 (các mục khác không liên quan PR này).
+**Test:** ID yêu cầu trong task: UT-M3-01, UT-M3-02, CT-01 · có: UT-M3-01 · thiếu: UT-M3-02, CT-01.
+
+**Đã kiểm:** checklist #1–8, 17–30 (các mục khác không liên quan PR này).
 
 _Reviewed by Claude Haiku — model chọn tự động theo file thay đổi (assignment/REVIEW.md)._
 ````

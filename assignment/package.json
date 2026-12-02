@@ -11,10 +11,12 @@
     "start:node": "node dist/src/main.js",
     "cluster:local": "bash scripts/cluster-local.sh",
     "client": "ts-node scripts/client-cli.ts",
-    "admin": "ts-node scripts/admin-cli.ts",
+    "admin": "ts-node scripts/admin/index.ts",
     "bots": "ts-node scripts/bots.ts",
     "merge-logs": "ts-node scripts/merge-logs.ts",
-    "diagrams": "bash scripts/render-diagrams.sh"
+    "diagrams": "bash scripts/render-diagrams.sh",
+    "test:arch": "jest test/architecture",
+    "test:ci": "jest --coverage && node scripts/check-coverage.mjs"
   },
   "engines": {
     "node": ">=22"
@@ -46,6 +48,19 @@
     "testEnvironment": "node",
     "roots": [
       "<rootDir>/test"
+    ],
+    "collectCoverageFrom": [
+      "src/**/*.ts",
+      "!src/**/*.port.ts",
+      "!src/main.ts",
+      "!src/bootstrap/**",
+      "!src/shared/**",
+      "!src/game/entries.ts",
+      "!src/transport/fault-injector.ts"
+    ],
+    "coverageReporters": [
+      "json-summary",
+      "text-summary"
     ]
   }
 }
