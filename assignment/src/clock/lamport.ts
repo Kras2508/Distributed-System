@@ -9,12 +9,17 @@ export interface LogicalClock {
 
 export class LamportClock implements LogicalClock {
   private value = 0;
+
   tick(): number {
-    throw new Error('TODO KR-01');
+    this.value += 1;
+    return this.value;
   }
-  onReceive(_remote: number): number {
-    throw new Error('TODO KR-01');
+
+  onReceive(remote: number): number {
+    this.value = Math.max(this.value, remote);
+    return this.value;
   }
+
   now(): number {
     return this.value;
   }
