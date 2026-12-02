@@ -1,0 +1,27 @@
+# CI cho WolfNet: typecheck + test trên mọi PR đụng tới assignment/.
+# Kết quả hiện ở tab Checks của PR; Claude review đọc thêm từ đây.
+name: WolfNet CI
+on:
+  pull_request:
+    paths: ["assignment/**"]
+  push:
+    branches: [main]
+    paths: ["assignment/**"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: assignment
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: assignment/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test

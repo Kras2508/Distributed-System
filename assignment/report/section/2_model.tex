@@ -1,0 +1,76 @@
+\section{System Model and Problem Analysis}
+
+\subsection{System model}
+WolfNet assumes a \textbf{crash-recovery}, \textbf{partially synchronous}, \textbf{non-Byzantine} model. Nodes may crash and restart with their disk intact; messages may be delayed, lost, duplicated or reordered, and the network may partition, but it eventually heals. Timeouts are used only to \textit{suspect} failures and to make progress. Safety never depends on timing. By the FLP result~\cite{flp}, no deterministic consensus protocol is guaranteed to terminate in a purely asynchronous network, so WolfNet accepts that during a long period of instability the cluster may stop making progress (it loses availability), but it never produces a wrong result. In CAP terms WolfNet is \textbf{CP}.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{lYY}
+\toprule
+\textbf{ID} & \textbf{Assumption} & \textbf{Design consequence} \\
+\midrule
+A1 & Nodes fail by crashing and may restart; disks do not lose data & \code{meta.json} (term, votedFor) and the log are fsynced before any reply that depends on them \\
+A2 & No node lies or cheats & No signatures and no BFT protocol (which would need $N \geq 3f+1$) \\
+A3 & The network may delay, drop or partition, but eventually delivers & Randomised election timeouts avoid repeated split votes \\
+A4 & $N = 2f + 1$; the demo uses $N = 5$, $f = 2$ & Tolerates two simultaneous node crashes \\
+A5 & The node list is fixed in \code{config/cluster.json} & No dynamic membership changes \\
+A6 & Server nodes are trusted with secret roles & Clients receive only their own role, authenticated by a token \\
+A7 & Game rules are a deterministic function of (log, seed) & Replaying the same log gives the same state on every node, so state hashes can be compared \\
+\bottomrule
+\end{tabularx}
+\caption{Assumptions and their consequences}
+\label{tab:assumptions}
+\end{table}
+
+\subsection{Nine problems}
+Running the GM on several machines raises nine distributed-systems problems. Table~\ref{tab:problems} lists them with an in-game example and the mechanism that solves each one.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.13\textwidth}>{\raggedright\arraybackslash}p{0.2\textwidth}Yl}
+\toprule
+\textbf{Problem} & \textbf{Example in the game} & \textbf{Mechanism in v2} & \textbf{Chapter} \\
+\midrule
+P1 GM is a single point of failure & GM crashes during a vote, the game is lost & Replicated log on 5 nodes, automatic GM election, clients attached to an entry node & Ch1, 9, 10 \\
+P2 Crashed or just slow? & GM silent for 3\,s & One-way heartbeats, randomised election timeout 1.5--3\,s; only \textit{suspect} & Ch2, 9 \\
+P3 Who becomes the new GM? & Three backups notice at once & Term-based election, one vote per node per term, only for an up-to-date log, majority needed & Ch8, 9 \\
+P4 Two GMs (split brain) & 3--2 partition, old GM comes back & Vote once per term; minority GM cannot commit; old terms rejected (fencing); check-quorum & Ch9 \\
+P5 New GM lacks state & Who died? Whom did the Seer inspect? & Committed entries are on a majority; election rule guarantees the new GM has them; NoOp; snapshot + replay & Ch4, 9, 10 \\
+P6 Order of actions & Wolf kills An, Guard saves An almost together & Total order = log offset assigned by the GM; night actions commute; Lamport only for observability & Ch4, 9 \\
+P7 Lost or duplicate messages & Vote pressed as the GM dies, pressed again & ACK + retry + \code{requestId} table inside the log + \code{clientSeq} & Ch2, 10 \\
+P8 Atomic night result & Crash after ``An died'' but before ``An was saved'' & Barrier closed by an entry; the result is \textbf{one} \code{NightResolved} entry & Ch6, 9, 11 \\
+P9 Agreed hanging result & GM dies while counting & Votes and \code{VoteTallied} are entries committed like any other & Ch9 \\
+\bottomrule
+\end{tabularx}
+\caption{The nine problems and how v2 solves them}
+\label{tab:problems}
+\end{table}
+
+\noindent ``A majority of \textit{players} voted'' is a \textbf{game rule}; ``a majority of \textit{nodes} stored the entry'' is \textbf{consensus}. The two are unrelated and are kept apart throughout the design.
+
+\subsection{What changed from v1 and why}
+The first design (v1) had three theoretical errors. First, the Bully algorithm combined with ``can reach a majority'' can elect two GMs in the same epoch (Section~\ref{sec:election-counter}). Second, ``2PC between the GM and its backups'' is not two-phase commit in the sense of Chapter~7. Third, Lamport timestamps were used to decide the order of actions, which they cannot do. Table~\ref{tab:v1v2} summarises the corrections.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.14\textwidth}>{\raggedright\arraybackslash}p{0.22\textwidth}YY}
+\toprule
+\textbf{Topic} & \textbf{v1} & \textbf{v2} & \textbf{Reason} \\
+\midrule
+GM election & Bully: highest ID wins, check ``reachable majority'' & Term-based voting, one vote per term, only for a log at least as up to date, majority of votes & Ch9: vote once per term, quorum to elect a leader \\
+Log sync & Compare offsets, pull the ``newest'' & Log matching on (term, offset), truncate conflicting suffix & Ch9: Raft log replication \\
+Night result & 2PC GM $\leftrightarrow$ backups, commit on majority PREPARE-OK & One \code{NightResolved} entry committed by quorum, deterministic replay & Ch7: replicas need consensus; 2PC is for independent shards \\
+2PC & Core of module M6 & Used where it fits: game cluster + Stats service (Could) & Ch7: atomic commit between independent participants \\
+Order & Sort by (lamport, nodeId) & Order = log offset; Lamport for observability logs & Ch4: $C(A) < C(B)$ does not imply $A \rightarrow B$ \\
+Retries & \code{requestId} & \code{requestId} (dedup) + \code{clientSeq} (drop older actions) & Ch10: exactly-once = retry + dedup \\
+Phase timeout & Local GM timer & \code{PhaseClosed\{reason: timeout\}} entry in the log & Ch11 barrier + deterministic SMR \\
+Client & Finds the new GM itself & Attached to one entry node, which forwards writes and publishes committed events & Ch1: failure and location transparency \\
+Technology & Java vs TypeScript (inconsistent) & TypeScript/NestJS, hand-written distributed core & The core is the subject \\
+\bottomrule
+\end{tabularx}
+\caption{Changes from design v1 to v2}
+\label{tab:v1v2}
+\end{table}

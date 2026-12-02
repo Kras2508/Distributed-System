@@ -1,0 +1,118 @@
+\section{Detailed Design}
+
+\subsection{Class design}
+The class model is split by layer. Names match the source files under \code{src/}. The stereotype \code{<<pure>>} marks classes without side effects.
+
+\subsubsection{The shared contract}
+\fig[0.32]{diagrams-8}{Class diagram: the shared contract between the core and the game}
+\code{ActionLogPort} is the only interface shared between the consensus core and the game. The core guarantees three properties:
+\begin{enumerate}
+  \item \code{onCommitted} is called exactly once for each offset, in strictly increasing order without gaps, on \textbf{every} node (GM and backups), including during replay at start-up;
+  \item every node receives the same entry at the same offset;
+  \item \code{propose()} resolves only after the entry is committed, that is, stored on a majority.
+\end{enumerate}
+\code{RaftActionLog} is the real implementation; \code{FakeActionLog} assigns offsets in memory and is used to test the game on its own.
+
+\subsubsection{Transport layer (M1)}
+\fig[0.6]{diagrams-9}{Class diagram: transport layer}
+\code{TcpTransport} and \code{InMemoryTransport} implement the same \code{TransportPort}. \code{LengthPrefixCodec} splits a TCP byte stream into envelopes. \code{RpcClient} adds request/reply matching and timeouts on top of one-way sends, and the typed stubs (\code{ElectionStub}, \code{ReplicationStub}, \code{ForwardStub}) marshal arguments, in the sense of Chapter~2. \code{FaultInjector} decides for each message whether to drop or delay it.
+
+\subsubsection{Cluster and replication (M2--M4)}
+\fig[0.75]{diagrams-10}{Class diagram: cluster and replication}
+\code{ConsensusModule} owns the role, term and vote; it persists \code{currentTerm} and \code{votedFor} through \code{MetaStore}. \code{ReplicationService} owns the log through \code{LogStore} and keeps, on the GM, \code{nextOffset} and \code{matchOffset} for every peer. It computes \code{commitOffset} and drives \code{applyCommitted()}, which feeds \code{onCommitted}.
+
+\subsubsection{Game layer (M5--M7)}
+\fig[0.75]{diagrams-11}{Class diagram: game layer}
+\code{GameStateMachine.apply(state, entry)} is a pure function returning the new state, a result (\code{ok} or a reject reason) and the domain events to publish. Rule checks, deduplication and the role, night and vote logic all live inside it or in the pure helpers it calls. \code{PhaseController} is the only stateful game component: it runs only on the GM, starts the deadline timer and proposes the barrier and result entries.
+
+\subsubsection{Interface layer (M8, M9, Stats)}
+\fig[0.6]{diagrams-12}{Class diagram: interface layer}
+
+\subsection{Data model}
+The \textbf{single source of truth is \code{log.jsonl}}. Game state, the deduplication table and the clientSeq table can all be rebuilt by replaying the log. There is no database: the ``database'' of WolfNet is the replicated log plus snapshots. The separate write-ahead log of v1 is dropped because the log already is the WAL.
+
+\begin{lstlisting}[style=term]
+data/node-<id>/
+  log.jsonl       # one LOG_ENTRY per line; append-only, suffix may be truncated on conflict
+  meta.json       # {currentTerm, votedFor, commitOffset}
+  snapshot.json   # latest snapshot (end of every phase)
+config/cluster.json   # fixed node list
+\end{lstlisting}
+
+\fig[0.8]{diagrams-13}{Entity--relationship diagram}
+\noindent \code{ROUND}, \code{NIGHT\_ACTION}, \code{VOTE} and the other game entities are not physical tables. They are \textit{views} over the log: each record is a \code{LOG\_ENTRY} of the matching type. The diagram shows how they relate.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{lllY}
+\toprule
+\textbf{Data} & \textbf{Where} & \textbf{Rebuilt from log} & \textbf{Write rule} \\
+\midrule
+LOG\_ENTRY & File & -- & Append + fsync before AppendAck/ACK; truncate by rewriting a temp file and renaming \\
+NODE\_META & File & No & Temp file, fsync, rename before answering RequestVote; term never decreases \\
+SNAPSHOT & File & Yes & Temp file then rename (atomic) \\
+GAME, PLAYER, \ldots & Memory & Yes & Never written separately \\
+PROCESSED\_REQUEST & Memory & Yes & Part of \code{GameState}, survives GM changes \\
+CLIENT\_SEQ & Memory & Yes & Part of \code{GameState} \\
+CLUSTER\_MEMBER & Config + memory & -- & Status is not persisted \\
+\bottomrule
+\end{tabularx}
+\caption{Where each kind of data lives}
+\label{tab:datastore}
+\end{table}
+
+\subsubsection{Entry types}
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.17\textwidth}>{\raggedright\arraybackslash}p{0.15\textwidth}>{\raggedright\arraybackslash}p{0.3\textwidth}>{\raggedright\arraybackslash}p{0.3\textwidth}}
+\caption{Log entry types}\label{tab:entries}\\
+\toprule
+\textbf{Type} & \textbf{Proposed by} & \textbf{Payload} & \textbf{Effect of apply} \\
+\midrule
+\code{NoOp} & New GM & \code{\{\}} & None on the game; committing it commits earlier-term entries \\
+\code{PlayerJoined} & Entry node & \code{playerId, name, tokenHash} & Adds a player; the first is the host \\
+\code{GameStarted} & GM & \code{seed, requestedBy} & Assigns roles from the seed \\
+\code{PhaseStarted} & GM & \code{phase, round, deadlineMs} & Opens a phase, clears actions or votes \\
+\code{NightAction} & Client & \code{kind, targetId} & Replaces the same actor's previous action \\
+\code{CastVote} & Client & \code{targetId} & Replaces the same voter's previous vote \\
+\code{PhaseClosed} & GM & \code{phase, round, reason} & Locks the phase; later actions are rejected \\
+\code{NightResolved} & GM & \code{round, deaths[], seerResult} & Marks deaths; a second one for the same round is ignored \\
+\code{VoteTallied} & GM & \code{round, hanged, counts} & Marks the hanged player; a second one is ignored \\
+\code{GameEnded} & GM & \code{winner} & Phase \code{ENDED}; roles become public \\
+\code{StatsTx*} & GM & \code{txId, decision} & 2PC bookkeeping (Could) \\
+\bottomrule
+\end{longtable}
+
+\noindent An example line of \code{log.jsonl}:
+\begin{lstlisting}[style=term]
+{"term":2,"offset":44,"type":"CastVote","requestId":"p7-12","clientId":"p7",
+ "clientSeq":12,"payload":{"targetId":"p3"},"lamport":918}
+\end{lstlisting}
+
+\paragraph{Determinism.} \code{apply} never reads \code{Date.now()}, \code{Math.random()}, environment variables, or the iteration order of an unordered map. All randomness comes from the seed in the log; all ``time'' comes from offsets. The state hash is the SHA-256 of a canonical JSON encoding (keys sorted, maps turned into sorted arrays), so two nodes at the same \code{commitOffset} can compare their states with one string (NFR-CON-04).
+
+\subsection{State machines}
+\subsubsection{Node role}
+\fig[0.5]{diagrams-14}{State machine of a node's role}
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{lYY}
+\toprule
+\textbf{State} & \textbf{Behaviour} & \textbf{Invariant} \\
+\midrule
+Backup & Accepts AppendEntries, answers RequestVote, forwards writes to the GM & Never appends on its own \\
+Candidate & Increments term, votes for itself, fsyncs, sends RequestVote & At most one vote per term \\
+GM / waiting for NoOp & Appends \code{NoOp\{term\}}, replicates, holds client commands & Acknowledges no client \\
+GM / serving & Accepts Forward, appends, replicates, commits, runs PhaseController & Commits only entries of its own term by counting \\
+\bottomrule
+\end{tabularx}
+\caption{Node roles}
+\label{tab:roles}
+\end{table}
+
+\subsubsection{Game phases}
+\fig[0.6]{diagrams-15}{State machine of the game phases}
+Every transition is \textbf{a committed entry}. No state changes because of a local timer alone: the GM's timer only makes the GM \textit{propose} \code{PhaseClosed\{timeout\}}, and the state changes when that entry commits.
+
+\subsubsection{Client connection}
+\fig[0.55]{diagrams-16}{State machine of a client connection}

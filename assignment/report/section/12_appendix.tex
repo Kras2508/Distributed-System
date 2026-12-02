@@ -1,0 +1,66 @@
+\section{Design Decisions (ADR)}
+These points were unclear or inconsistent in earlier drafts of v2 and were fixed so that the two halves of the code agree.
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.11\textwidth}>{\raggedright\arraybackslash}p{0.31\textwidth}>{\raggedright\arraybackslash}p{0.5\textwidth}}
+\caption{Design decisions}\label{tab:adr}\\
+\toprule
+\textbf{ID} & \textbf{Issue} & \textbf{Decision} \\
+\midrule
+ADR-01 & Two names for the phase-closing entry & Only \code{PhaseClosed\{phase, round, reason: all|timeout\}}, for both night and day \\
+ADR-02 & The GM checks rules on a state that lacks pending entries & Rule checks live in deterministic \code{apply}; a \code{Rejected} entry is still recorded in \code{processed[requestId]} \\
+ADR-03 & A new GM could propose a second \code{NightResolved} & Phase recovery runs only after the NoOp commits; \code{apply} ignores a second result for the same round \\
+ADR-04 & A deadline counted from commit time is not consistent across nodes & Local timer of the current GM; a new GM counts the full duration again from its NoOp commit \\
+ADR-05 & Forwarding during an election & Queue, retry every 200\,ms for up to 5\,s, then \code{TIMEOUT} \\
+ADR-06 & Where tokens are created & On the entry node; the log stores only \code{sha256(token)} \\
+ADR-07 & playerId must be deterministic & The entry node creates \code{p-<nodeId>-<uuid>} and puts it in the payload \\
+ADR-08 & Where the seed is created & The GM draws it with \code{crypto.randomInt} before appending; \code{apply} only reads it \\
+ADR-09 & commitOffset in \code{meta.json} & Kept, to know how far to replay at start-up; never apply beyond it before a GM is known \\
+ADR-10 & Is admin traffic subject to faults? & No: HTTP on port 500x, outside the fault injector \\
+ADR-11 & Are votes public? & Yes, as in standard Werewolf; night actions are not \\
+ADR-12 & Do wolves see each other's choices? & Yes, on topic \code{wolves}; the last wolf entry by offset decides \\
+\bottomrule
+\end{longtable}
+
+\section{Expected Defence Questions}
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.32\textwidth}>{\raggedright\arraybackslash}p{0.62\textwidth}}
+\caption{Expected questions and short answers}\label{tab:qa}\\
+\toprule
+\textbf{Question} & \textbf{Short answer} \\
+\midrule
+Why not Bully as in Chapter 8? & Bully assumes a timeout means a crash and elects by ID, not by log. In a partially synchronous network it can produce two leaders in one epoch (Section~\ref{sec:election-counter}). Vote-once-per-term plus quorum prevents that. \\
+Is this Raft? & A reduced Raft written from scratch: election, log replication, commit by term. No log compaction and no membership changes. \\
+Why not etcd or Kafka? & They replace exactly the part that is the subject of the project. Kafka also adds a central dependency. \\
+Where is 2PC? & Not between replicas: replicas need consensus, 2PC is for independent shards and blocks. With a Stats service, 2PC sits there, with a replicated coordinator so it does not block. \\
+What makes the night result atomic? & It is one entry committed by quorum, and the function is deterministic, so a new GM recomputes the same result. \\
+What is Lamport time for, then? & Merging the logs of five nodes into one causally consistent timeline for debugging and the demo. The effective order is the offset. \\
+CAP: which, and what is the trade-off? & CP. During a partition the two-node side stops writing and its clients see ``waiting''; in exchange there are never two game outcomes. \\
+FLP says consensus may not terminate; how does it run? & Partial synchrony: timeouts are only for progress, safety does not depend on time. Randomised timeouts make repeated split votes very rare. \\
+How many failures are tolerated? & $N = 5$ tolerates 2 crashed nodes ($N = 2f+1$). Not Byzantine; that would need $N \geq 3f+1$. \\
+Is it really exactly-once? & At-least-once delivery plus deduplication by requestId stored in the replicated log gives exactly-once effects, even across GMs. \\
+Why not commit an old-term entry by counting replicas? & Raft Figure~8: such an entry can be on a majority and still be overwritten by a GM with a higher last term. Only current-term entries are committed by counting; older ones commit indirectly through the NoOp. \\
+Why is the NoOp needed? & A new GM does not know which old-term entries are committed. Committing its own NoOp commits everything before it, so the requestId table and the phase state are complete. \\
+What if the entry node dies? & The client moves to another node, resumes from lastOffset, and resends unacknowledged requests with their old requestIds: nothing is lost or duplicated. \\
+Why fsync votedFor? & A node that votes for A, crashes, forgets, and votes for B in the same term creates two GMs. Fsync before replying prevents it. \\
+How is read-your-writes guaranteed? & The ACK carries the offset; the entry node reports success only when its own lastApplied reaches that offset. \\
+\bottomrule
+\end{longtable}
+
+\section{Traceability Matrix}
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.13\textwidth}>{\raggedright\arraybackslash}p{0.27\textwidth}>{\raggedright\arraybackslash}p{0.24\textwidth}>{\raggedright\arraybackslash}p{0.15\textwidth}l}
+\caption{Problems, techniques, requirements and chapters}\label{tab:trace}\\
+\toprule
+\textbf{Problem} & \textbf{Technique} & \textbf{FR} & \textbf{NFR} & \textbf{Ch.} \\
+\midrule
+P1 SPOF & Replicated log, automatic GM election, entry node & M1-05, M1-06, M1-08, M4-02, M8-03 & FT-01, AV-01, TR-01 & 1, 9, 10 \\
+P2 Crash or slow & One-way heartbeat, randomised election timeout & M1-04, M2-01--03, M3-01 & AV-02 & 2, 9 \\
+P3 Choosing a GM & Term-based voting, vote once, quorum & M3-01--04 & AV-01 & 8, 9 \\
+P4 Split brain & Term as fencing, quorum commit, check-quorum, CP & M3-02, M3-05, M3-07, M4-02 & CON-03 & 9 \\
+P5 Lost state & Log matching, commit by term, NoOp, snapshot + replay & M3-03, M3-06, M4-01--08 & FT-02, CON-01, CON-04 & 4, 9, 10 \\
+P6 Order & Total order by offset; Lamport for observability & M5-01, M5-03--05 & CON-04, OBS-01 & 4, 9 \\
+P7 Lost/duplicate & ACK + retry + requestId in log + clientSeq & M1-07, M4-03, M4-07, M5-02, M8-02, M8-03 & CON-02 & 2, 10 \\
+P8 Atomic night & Barrier as an entry, one result entry, deterministic function & M6-01--04, M7-06 & CON-05 & 6, 9, 11 \\
+P9 Agreed hanging & Same quorum log & M7-07, M7-08, M4-03 & CON-03, CON-04 & 9 \\
+(Could) 2PC & 2PC with Stats, replicated coordinator & M6-05 & -- & 7 \\
+\bottomrule
+\end{longtable}
+\noindent Not directly applicable: Chapter~5 (no shared files), Chapters~12 and 13 (no machine-learning model). Chapter~3 (edge/fog) remains an optional extension.

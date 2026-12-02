@@ -1,0 +1,13 @@
+{
+  "heartbeatMs": 300,
+  "electionTimeoutMs": [1500, 3000],
+  "rpcTimeoutMs": 500,
+  "phaseDeadlineMs": { "NIGHT": 30000, "DAY": 60000 },
+  "nodes": [
+    { "id": 1, "host": "node-1", "wsPort": 3001, "rpcPort": 4001, "adminPort": 5001 },
+    { "id": 2, "host": "node-2", "wsPort": 3002, "rpcPort": 4002, "adminPort": 5002 },
+    { "id": 3, "host": "node-3", "wsPort": 3003, "rpcPort": 4003, "adminPort": 5003 },
+    { "id": 4, "host": "node-4", "wsPort": 3004, "rpcPort": 4004, "adminPort": 5004 },
+    { "id": 5, "host": "node-5", "wsPort": 3005, "rpcPort": 4005, "adminPort": 5005 }
+  ]
+}

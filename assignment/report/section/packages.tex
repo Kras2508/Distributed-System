@@ -1,0 +1,138 @@
+% !TEX root = ../main.tex
+\usepackage {amsmath, amssymb, amsthm}
+\usepackage[letterspace=500]{microtype}
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage[svgnames]{xcolor}
+\usepackage{indentfirst}
+\usepackage{centernot}
+\usepackage{framed}
+\usepackage{lipsum}
+\usepackage[theorems]{tcolorbox}
+\usepackage{url}
+\usepackage{listings}
+\usepackage{subcaption}
+\usepackage{graphicx}
+\usepackage{fancyhdr}
+\usepackage{tikz}
+\usepackage[T5,T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{etoolbox}
+\usepackage{hyperref}
+\usepackage[english, vietnamese]{babel}
+\usepackage{lastpage}
+\usepackage{enumitem}
+\usepackage{float}
+\usepackage{placeins}
+\usepackage{tabularx}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{rotating}
+\addto\captionsvietnamese{\renewcommand{\figurename}{Figure}\renewcommand{\tablename}{Table}}
+\hypersetup{
+  colorlinks   = true,    % Colours links instead of ugly boxes
+  urlcolor     = blue,    % Colour for external hyperlinks
+  linkcolor    = black,    % Colour of internal links
+  citecolor    = FireBrick     % Colour of citations
+}
+
+\makeatletter
+
+\pretocmd{\NAT@citex}{%
+  \let\NAT@hyper@\NAT@hyper@citex
+  \def\NAT@postnote{#2}%
+  \setcounter{NAT@total@cites}{0}%
+  \setcounter{NAT@count@cites}{0}%
+  \forcsvlist{\stepcounter{NAT@total@cites}\@gobble}{#3}}{}{}
+\newcounter{NAT@total@cites}
+\newcounter{NAT@count@cites}
+\def\NAT@postnote{}
+
+% include postnote and \citet closing bracket in hyperlink
+\def\NAT@hyper@citex#1{%
+  \stepcounter{NAT@count@cites}%
+  \hyper@natlinkstart{\@citeb\@extra@b@citeb}#1%
+  \ifnumequal{\value{NAT@count@cites}}{\value{NAT@total@cites}}
+    {\ifNAT@swa\else\if*\NAT@postnote*\else%
+     \NAT@cmt\NAT@postnote\global\def\NAT@postnote{}\fi\fi}{}%
+  \ifNAT@swa\else\if\relax\NAT@date\relax
+  \else\NAT@@close\global\let\NAT@nm\@empty\fi\fi% avoid compact citations
+  \hyper@natlinkend}
+\renewcommand\hyper@natlinkbreak[2]{#1}
+
+% avoid extraneous postnotes, closing brackets
+\patchcmd{\NAT@citex}
+  {\ifNAT@swa\else\if*#2*\else\NAT@cmt#2\fi
+   \if\relax\NAT@date\relax\else\NAT@@close\fi\fi}{}{}{}
+\patchcmd{\NAT@citex}
+  {\if\relax\NAT@date\relax\NAT@def@citea\else\NAT@def@citea@close\fi}
+  {\if\relax\NAT@date\relax\NAT@def@citea\else\NAT@def@citea@space\fi}{}{}
+
+\makeatother
+
+\setlength{\headheight}{26pt}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\footrulewidth}{0.4pt}
+\renewcommand\bfdefault{b}
+\renewcommand\qedsymbol{$\blacksquare$}
+%\renewcommand{\thesection}{\Alph{section}}
+\renewcommand\thesection{\arabic{section}}
+\setlength{\parindent}{6pt}
+\setlength{\parskip}{3pt}
+
+\newcommand{\bd}{\textbf}
+\newcommand{\bdv}[1]{\textcolor{violet}{\textbf{#1}}}
+\newcommand{\divby}{\scalebox{0.75}{\textbf{\vdots}}}
+
+\newcommand{\Lrar}{\Rightarrow}
+\newcommand{\Llrar}{\Leftrightarrow}
+
+\newcommand{\limatob}[2]{\displaystyle\lim_{#1 \to #2}}
+\newcommand{\sumatob}[3]{\sum_{#1 = #2}^{#3}}
+\newcommand{\prodatob}[3]{\prod_{#1 = #2}^{#3}}
+
+\newcommand{\ngt}[1]{\left( #1 \right)}
+\newcommand{\ngv}[1]{\left[ #1 \right]}
+\newcommand{\ngn}[1]{\left\{ #1 \right\}}
+\newcommand{\abs}[1]{\lvert #1 \rvert}
+\newcommand{\modn}[1]{\text{ (mod $#1$)}}
+\DeclareMathOperator{\orderof}{ord}
+\newcommand{\ord}[2]{\orderof_#1 \ngt{#2}}
+
+\lstset{frame=tb,
+  numbers=left,
+  stepnumber=1,
+  language=Python,
+  aboveskip=3mm,
+  belowskip=3mm,
+  showstringspaces=false,
+  columns=flexible,
+  basicstyle={\small\ttfamily},
+  numberstyle=\tiny\color{DimGray},
+  keywordstyle=\color{blue},
+  commentstyle=\color{DarkGreen},
+  stringstyle=\color{FireBrick},
+  breaklines=true,
+  breakatwhitespace=true,
+  tabsize=3
+}
+
+% style for terminal output (no syntax colouring, no line numbers)
+\lstdefinestyle{term}{language={}, numbers=none, basicstyle={\footnotesize\ttfamily}, breakatwhitespace=false}
+
+\graphicspath{{assets/}{figures/}}
+\pagestyle{fancy}
+
+% \fig[max height as fraction of \textheight]{file in figures/}{caption}
+\newcommand{\fig}[3][0.8]{%
+  \begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth,height=#1\textheight,keepaspectratio]{#2}
+    \caption{#3}
+    \label{fig:#2}
+  \end{figure}%
+}
+\newcommand{\code}[1]{\texttt{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\renewcommand{\arraystretch}{1.25}

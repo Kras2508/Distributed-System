@@ -1,0 +1,110 @@
+\section{Distributed Algorithms}
+
+\subsection{GM election by term (M3)}
+Each node is in one of three states, Backup $\rightarrow$ Candidate $\rightarrow$ GM (Follower, Candidate and Leader in Raft terms). A GM is legitimate only if a majority of nodes \textit{voted} for it in that exact term, not merely if it can \textit{reach} a majority.
+
+\subsubsection{Counter-example that breaks v1}\label{sec:election-counter}
+Five nodes; GM5 dies. N3 sends ELECTION to N4, but N4's ANSWER is lost. N3 declares itself the winner, sees that it can reach \{1,2,3\}, and sends COORDINATOR with epoch 2. N4 also wins, sees \{1,2,4\}, and sends epoch 2. The v1 rule rejected only \textit{smaller} epochs, so both GMs are accepted. Node 1 and node 2 each follow a different GM. v2 prevents this with two rules: each node votes \textbf{once} per term and stores \code{votedFor} on disk, and any two majorities of the same cluster share at least one node. That shared node can vote for only one of the two candidates, so at most one candidate per term can collect a majority (Figure~\ref{fig:diagrams-23}).
+
+\subsubsection{Algorithm}
+\begin{enumerate}
+  \item A backup that receives no heartbeat within its election timeout (random 1.5--3\,s, re-drawn every time) becomes a candidate.
+  \item The candidate increments \code{term}, votes for itself, fsyncs \code{meta.json}, and sends \code{RequestVote\{term, candidateId, lastLogTerm, lastLogOffset\}} to every node.
+  \item A receiver grants the vote only if all three hold: \code{term} $\geq$ \code{currentTerm}; it has not voted for someone else in this term; and the candidate's log is \textbf{at least as up to date}, that is, \code{(lastLogTerm, lastLogOffset)} is greater than or equal to its own, comparing terms first and offsets second. It writes \code{votedFor} and fsyncs \textit{before} replying.
+  \item A candidate with $\geq \lfloor N/2 \rfloor + 1$ votes, counting its own, becomes GM and sends heartbeats immediately. A message with a higher term turns it back into a backup. If nobody wins before the timeout, it starts again with a new term.
+  \item The new GM appends \code{NoOp\{term\}} and waits for it to commit before serving clients.
+  \item \textbf{Check-quorum:} a GM that hears from no majority within one election timeout steps down and tells its clients to wait. This is how the minority side stops (CP).
+\end{enumerate}
+
+\paragraph{Why the vote must be fsynced.} Suppose a node votes for A, crashes, restarts with no memory of the vote, and votes for B in the same term. A and B can then both reach a majority, and there are two GMs. Writing \code{votedFor} to disk before replying prevents this.
+
+\paragraph{Why randomised timeouts.} If all backups used the same timeout they would become candidates together, split the vote, and repeat forever. Random timeouts make it very likely that one candidate starts early enough to win. This is how WolfNet copes with FLP in practice: safety holds regardless of timing, and randomness makes progress overwhelmingly likely.
+
+\subsubsection{Why not keep Bully}
+The Bully algorithm (Chapter~8) assumes a synchronous model in which a timeout means a crash, and it elects by node ID rather than by how complete the log is. In a partially synchronous network it violates the safety property of election (``at most one leader''), as the counter-example shows. Bully is still presented as an alternative we considered.
+
+\subsection{Log replication and commit (M4)}
+Each entry carries \code{(term, offset)}. The \textbf{log matching property} says that if two logs contain an entry with the same term at the same offset, the two logs are identical up to that offset. It holds by induction: a GM creates at most one entry per offset in its term, and a backup accepts new entries only if its entry at \code{prevOffset} has \code{prevTerm}. This lets a backup detect entries left behind by an old GM and remove them.
+
+\subsubsection{Counter-example that breaks v1}
+The old GM (term 1) writes offset 43 = Vote(A), sends it only to N4, and dies. The new GM (term 2) writes offset 43 = Vote(B) and commits it on \{1,2,3\}. When N4 later receives entry 44, comparing offsets alone makes N4 accept it while keeping Vote(A) at 43. N4's state now differs from the rest of the cluster, which violates NFR-CON-04. With log matching, N4 sees that its entry at 43 has term 1 instead of 2, truncates it, and copies the GM's entries (Figure~\ref{fig:diagrams-22}).
+
+\subsubsection{Write path}
+\begin{enumerate}
+  \item The GM looks up the \code{requestId} table; a request already processed gets its old result. The GM may pre-check game rules to fail fast, but the \textbf{final decision is made in \code{apply}} (ADR-02).
+  \item The GM appends \code{\{term, offset, type, requestId, clientId, clientSeq, payload\}} to \code{log.jsonl} and fsyncs.
+  \item It sends \code{AppendEntries\{term, prevTerm, prevOffset, entries[], commitOffset\}} to every backup.
+  \item A backup rejects the call if it has no entry with \code{prevTerm} at \code{prevOffset}. If a new entry conflicts with an existing one (same offset, different term), it deletes that entry and everything after it. It then writes, fsyncs and replies \code{AppendAck\{lastOffset\}}.
+  \item On rejection the GM decreases that backup's \code{nextOffset} and retries; the backup may return \code{conflictOffset} so the GM can skip back quickly.
+  \item The entry at offset $k$ is \textbf{committed} when it is stored on a majority \textbf{and} carries the GM's current term. Committing $k$ commits every entry before $k$. The GM applies it and acknowledges the client.
+  \item The next AppendEntries or heartbeat carries the new \code{commitOffset}; backups apply up to it and publish events to their own clients.
+\end{enumerate}
+
+\paragraph{Why only entries of the current term are committed by counting.} An entry of an older term can be stored on a majority and still be overwritten later by another GM whose last log term is higher (Figure~8 of the Raft paper~\cite{raft}). Counting replicas is therefore safe only for entries of the GM's own term. Older entries become committed indirectly when an entry of the current term after them commits. This is exactly why a new GM first commits a \code{NoOp}: it commits all leftovers from previous terms, and from that moment the GM knows its log, including the \code{requestId} table and the phase state, is complete.
+
+\subsection{Checkpoint and recovery}
+The mechanism is Chapter~4's ``checkpointing plus message logging'': sparse snapshots, a continuous log, and recovery by loading a snapshot and replaying the log after it. All nodes share the same committed log, so snapshots taken independently on each node are still consistent with each other. There is no domino effect as in uncoordinated checkpointing.
+\begin{itemize}
+  \item Snapshot at the end of each phase: \code{\{lastIncludedOffset, lastIncludedTerm, state, stateHash\}}, written to a temporary file and renamed.
+  \item Restart: load the snapshot and verify its hash, replay the local log up to the stored \code{commitOffset}, join as a backup; the GM fills in the rest through AppendEntries (Figure~\ref{fig:diagrams-25}).
+  \item The log is not compacted in the demo (a game has a few hundred entries), so \code{InstallSnapshot} is not needed. If time runs short, snapshots can be dropped altogether: replaying from offset 0 is still correct, only slower.
+\end{itemize}
+
+\subsection{Atomic night result (M6)}
+The night result is atomic because it is \textbf{one} \code{NightResolved} entry in the replicated log. If that entry is committed, every node applies all of it; if it is not, no node applies any of it. No two-phase commit between the GM and the backups is needed.
+
+\subsubsection{Why ``2PC between GM and backups'' was dropped}
+\begin{itemize}
+  \item Chapter~7 distinguishes two problems. Two-phase commit is \textit{atomic commitment} between \textbf{independent shards}, each of which may abort. \textbf{Replicas} of the same data only need to agree on an order, which is consensus (Paxos/Raft).
+  \item A WolfNet backup is a replica. It has no reason to answer PREPARE-FAIL.
+  \item ``Commit when a majority says PREPARE-OK'' is not 2PC at all, because 2PC needs \textit{every} participant to agree. What v1 described was in fact quorum commit of a log.
+  \item Chapter~7 also notes that 2PC is blocking and cannot be the basis of fault tolerance, while Paxos Commit is non-blocking. WolfNet's quorum log belongs to the non-blocking group.
+\end{itemize}
+
+\subsubsection{Night flow}
+\begin{enumerate}
+  \item \code{PhaseStarted\{Night, round, deadlineMs\}} is committed. \code{deadlineMs} is only a duration: the \textbf{timer is local to the current GM}, and no node uses it to compute state. When the GM changes, the new GM counts the full \code{deadlineMs} again from the moment its NoOp commits. Players may get extra time but never lose time (ADR-04).
+  \item Wolf, Guard and Seer send \code{NightAction}; each action is one entry. A later choice replaces the same player's earlier one; if wolves disagree, the wolf entry with the highest offset counts.
+  \item \textbf{Barrier} (Chapter~11): the GM closes the phase when every living role has acted, or when the deadline expires. Closing is itself an entry, \code{PhaseClosed\{reason: all|timeout\}}, so a GM elected after a failover knows exactly whether the phase is closed and which actions it covers.
+  \item The GM computes the result with a deterministic function over the entries before \code{PhaseClosed}: the victim dies unless protected; the inspection result goes only to the Seer.
+  \item The GM appends \code{NightResolved\{round, deaths[], seerResult\}} and commits it by quorum. Only then does it publish and move to the day.
+  \item If the GM dies before step 5, the new GM runs phase recovery \textbf{only after its NoOp has committed} (ADR-03). By then every older entry still in its log is committed, so it knows for sure whether a \code{NightResolved} exists. If the log has \code{PhaseClosed} but no result, it recomputes from the log and gets the \textbf{same} result, because the function is deterministic. As an extra defence, \code{apply} ignores a second \code{NightResolved} (or \code{VoteTallied}) for the same round.
+\end{enumerate}
+
+\paragraph{ACID view of the night (Chapter~6).} Atomicity comes from the single entry. Isolation comes from the GM being the only writer and processing entries one by one in offset order. Durability comes from the entry being on a majority of disks.
+
+\subsubsection{Where 2PC does belong (Could)}
+To demonstrate 2PC correctly we place it between two truly independent parties, as in the ``sharding plus replication'' picture of Chapter~7: at game end, \code{GameEnded} is written to the game cluster \textbf{and} the result is written to a separate Stats service with its own storage, which may refuse (full, under maintenance). The cluster's GM is the coordinator. Its COMMIT/ABORT decision is written to the replicated log \textit{before} it is sent, so a coordinator crash does not block the participant: the next GM reads the decision from the log and resends it (Figure~\ref{fig:diagrams-26}). Replicating the coordinator is how Chapter~7's Paxos Commit removes the blocking of 2PC.
+
+\subsection{Ordering and logical clocks (M5)}
+The order that matters in the game is \textbf{the log offset assigned by the GM}. This is the total order broadcast of Chapter~9: one leader sends operations to all replicas in one order. Logical clocks are kept, but each has its own job.
+
+\paragraph{Why actions are not ordered by Lamport time.}
+\begin{itemize}
+  \item Lamport clocks guarantee only that $A \rightarrow B$ implies $C(A) < C(B)$; the converse does not hold (Chapter~4). Two actions from two independent clients carry timestamps that do not tell who pressed first.
+  \item The GM cannot know whether a message with a smaller timestamp is still in flight; ordering correctly would mean waiting forever.
+  \item Night actions \textbf{commute}: ``kill An then save An'' and ``save An then kill An'' both give ``An survives'', because the result is computed only after the barrier. Chapter~9 notes that commutative updates do not need total order.
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{llYl}
+\toprule
+\textbf{Clock} & \textbf{Where} & \textbf{Used for} & \textbf{Chapter} \\
+\midrule
+Log offset & Every entry & The effective order, apply, event dedup at clients & Ch9 \\
+Term & Every inter-node message & Fencing token: reject an old GM & Ch9 \\
+clientSeq & Every client request & Drop an older action of the same client that arrives late after a failover & Ch4 \\
+Lamport & Inter-node messages + event log & Merge the logs of 5 nodes into one causally consistent timeline for debugging and the demo & Ch4 \\
+Vector clock & Inter-node messages (Could) & Debug tool: Past(e) of a failure and concurrent event pairs & Ch4 \\
+\bottomrule
+\end{tabularx}
+\caption{Clocks and their roles}
+\label{tab:clocks}
+\end{table}
+
+\subsection{Exactly-once effects (P7)}
+At the network level, delivery is \textit{at least once}: a client that gets no ACK retries with the same \code{requestId}. The GM deduplicates with a \code{requestId} table that is part of the replicated state, rebuilt from the log, so it survives GM changes. Together this gives \textit{exactly-once effects}, which is Chapter~10's ``retry plus deduplication'' (Figure~\ref{fig:diagrams-21}).
+
+\code{requestId} alone is not enough. Example: a client votes for Binh (seq 7), the GM dies, the client changes its mind and votes for An (seq 8) through the new GM, and then the retry of seq 7 arrives late. The two requestIds differ, so deduplication does not catch it. The GM compares \code{clientSeq} with the highest committed seq of that client and drops seq 7 as \code{STALE}.

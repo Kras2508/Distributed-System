@@ -1,0 +1,87 @@
+\section{Architecture}
+WolfNet combines the three architectural styles of Chapter~1:
+\begin{itemize}
+  \item \textbf{replicated client--server}: a client talks to one node; five nodes hold the same log;
+  \item \textbf{layered} inside every node: five layers in the Clean Architecture sense, where an upper layer never depends on the details of a lower one;
+  \item \textbf{event-based (publish/subscribe)} from nodes to clients: committed events are pushed by topic.
+\end{itemize}
+
+We describe the architecture with the C4 model~\cite{c4}: system context, containers, then components inside one node.
+
+\subsection{System context}
+\fig[0.3]{diagrams-3}{C4 level 1: system context}
+Players use a command-line client that talks to WolfNet over WebSocket. The operator uses an admin CLI over HTTP to inspect the cluster and inject faults. The optional Stats service is the only external system; it takes part in two-phase commit at the end of a game.
+
+\subsection{Containers}
+\fig[0.4]{diagrams-4}{C4 level 2: containers}
+The five nodes run \textbf{the same image and the same code}; only the \code{NODE\_ID} environment variable differs. Which node is the GM is decided at run time by the election module. Each client stays attached to one \textit{entry node}, which forwards writes to the GM and pushes committed events back. Each node keeps its own data directory (\code{log.jsonl}, \code{meta.json}, \code{snapshot.json}) on a volume.
+
+\subsection{Components inside a node}
+\fig[0.75]{diagrams-5}{C4 level 3: components inside one node}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{lYY}
+\toprule
+\textbf{Layer} & \textbf{Responsibility} & \textbf{Main components} \\
+\midrule
+5 Interface & Talk to clients and the operator & \code{GameGateway} (Socket.IO), \code{AdminController} (HTTP) \\
+4 Application & Game rules, forwarding, publishing, phase control & \code{GameStateMachine}, \code{PhaseController}, \code{CommandForwarder}, \code{EventPublisher}, \code{TokenService} \\
+3 Replication & Replicated log, commit, snapshot & \code{ReplicationService}, \code{LogStore}, \code{SnapshotStore}, \code{ActionLogPort} \\
+2 Cluster & Election, term, failure suspicion, clocks & \code{ConsensusModule}, \code{ElectionTimer}, \code{MetaStore}, \code{LamportClock} \\
+1 Transport & Framing, RPC, fault injection & \code{TcpTransport}, \code{InMemoryTransport}, \code{RpcClient}, \code{RpcServer}, \code{FaultInjector} \\
+\bottomrule
+\end{tabularx}
+\caption{Layers of a node}
+\label{tab:layers}
+\end{table}
+
+\paragraph{Dependency rule.} The game code (\code{src/game}) imports nothing from transport, cluster or replication except the \code{ActionLogPort} interface and the \code{LogEntry} type. The game therefore does not know that the log is replicated. This rule lets the game be developed and tested against an in-memory fake log while the consensus core is still being built, and it is also the single integration point between the two team members.
+
+\subsection{Write path and event path}
+\fig[0.4]{diagrams-6}{Write path (downwards) and event path (upwards)}
+A write travels down: client $\rightarrow$ gateway of the entry node $\rightarrow$ Forward RPC $\rightarrow$ the GM validates and deduplicates $\rightarrow$ append and fsync $\rightarrow$ AppendEntries to the four backups $\rightarrow$ commit when a majority has it. An event travels up: the commit offset reaches the entry node with the next AppendEntries or heartbeat $\rightarrow$ \code{apply} $\rightarrow$ the publisher filters by permission $\rightarrow$ Socket.IO emits the event with its offset $\rightarrow$ the client drops offsets it has already seen.
+
+\subsection{Deployment}
+\fig[0.4]{diagrams-7}{Deployment with Docker Compose}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{llY}
+\toprule
+\textbf{Link} & \textbf{Port} & \textbf{Protocol} \\
+\midrule
+Client $\leftrightarrow$ node & \code{300x} & Socket.IO (WebSocket) \\
+Node $\leftrightarrow$ node & \code{400x} & TCP, frame = \code{[uint32 BE length][JSON envelope]} \\
+Admin $\leftrightarrow$ node & \code{500x} & HTTP JSON; does \textbf{not} pass through the fault injector \\
+GM $\leftrightarrow$ Stats & \code{4100} & Same TCP RPC as between nodes (Could) \\
+\bottomrule
+\end{tabularx}
+\caption{Ports and protocols}
+\label{tab:ports}
+\end{table}
+
+\noindent Faults are injected in the transport layer of each node (drop, delay and partition by sender id) rather than with \code{iptables}. The same mechanism therefore works in unit tests with the in-memory transport and in the Docker deployment.
+
+\subsection{Timing parameters}
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{llY}
+\toprule
+\textbf{Parameter} & \textbf{Value} & \textbf{Note} \\
+\midrule
+Heartbeat (empty AppendEntries) & 300\,ms & Sent by the GM \\
+Election timeout & random 1500--3000\,ms & Re-drawn on every reset \\
+Check-quorum & one election timeout & GM steps down without a majority \\
+RPC timeout & 500\,ms & RequestVote, AppendEntries \\
+Forward retry & 200\,ms, up to 25 times ($\approx$ 5\,s) & Entry node while no GM is known \\
+Phase deadline & night 30\,s, day 60\,s & Configurable; 15/25\,s in the demo \\
+\bottomrule
+\end{tabularx}
+\caption{Timing parameters}
+\label{tab:timing}
+\end{table}
+\noindent The heartbeat is five times shorter than the smallest election timeout, so a backup tolerates several lost heartbeats before suspecting the GM. Worst-case failover is the largest timeout (3\,s) plus one election round and one NoOp commit, which leaves margin under the 5\,s target of NFR-AV-01.

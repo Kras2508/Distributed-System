@@ -1,0 +1,43 @@
+\section{Work Allocation and Plan}\label{sec:plan}
+The team has two members and ten days. The goal is \textbf{one reliable kill-the-GM demonstration}, not every ``Could'' requirement. Work is split by layer so that the two members meet at exactly one interface, \code{ActionLogPort} (\code{propose(entry)} $\rightarrow$ \code{Promise<offset>}, \code{onCommitted(entry)}). The game can be built and tested on a fake log from day one without waiting for the consensus core, and the core can be tested with dummy entries without the game.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.2\textwidth}YY}
+\toprule
+ & \textbf{Nguyễn Phước Quý Bảo (Qbao)} & \textbf{Đỗ Đăng Khoa (Kras)} \\
+\midrule
+Area & Core cluster & Game, client, demo \\
+Modules & M1 transport and RPC, M2 cluster, M3 election, M4 replication and recovery & M5 clocks, M6 night barrier, M7 game rules, M8 gateway and client, M9 admin and Docker, 2PC (Could) \\
+Key tasks & Codec and TCP transport; in-memory network with faults; RPC stubs; fsynced meta and log stores; term-based election with check-quorum; AppendEntries, commit by term, NoOp; RaftActionLog and Forward; snapshot and restart; invariant checker and cluster tests; admin watch and log merge & Lamport clock; pure \code{apply} with dedup and rule checks; role assignment, night resolver, tally, win check; Socket.IO gateway and CLI; command forwarder with read-your-writes; token and resume; PhaseController with failover recovery; HTTP fault injection and Docker Compose; bots and measurements \\
+Estimated effort & $\approx$ 54 hours & $\approx$ 52 hours (47 without the Could item) \\
+Demo steps & 0, 3, 5, 6 & 1, 2, 4, 7 \\
+Contribution & 50\% & 50\% \\
+\bottomrule
+\end{tabularx}
+\caption{Work allocation}
+\label{tab:allocation}
+\end{table}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{llY}
+\toprule
+\textbf{Milestone} & \textbf{Date} & \textbf{Exit criterion} \\
+\midrule
+M0 Kickoff & 2 Dec & Repository, design documents and contracts agreed \\
+M1 Cores run alone & 5 Dec & Five in-memory nodes elect a GM and commit dummy entries (CT-01, CT-02); a full game runs on the fake log with the CLI on one node (CT-07) \\
+M2 Integration + failover & 8 Dec & Full game on the replicated log, GM killed every phase, still correct (CT-08, CT-09, CT-10) \\
+M3 Demo + numbers & 10 Dec & Five Docker nodes, fault injection, AV-01, AV-02, CON-04, PERF-01 measured \\
+M4 Submission & 12 Dec & Report, slides, backup video \\
+\bottomrule
+\end{tabularx}
+\caption{Milestones}
+\label{tab:milestones}
+\end{table}
+
+\fig[0.55]{diagrams-28}{Gantt chart, 2--12 December 2026}
+
+\paragraph{Cut order if late.} (1) 2PC with Stats and vector clocks; (2) snapshots, since replay from offset 0 is still correct; (3) Docker, running five local processes instead; (4) resume on another node. \textbf{Never cut:} term-based voting with fsynced \code{votedFor}, log matching with truncation, commit by term with NoOp, requestId deduplication in the log, and the single \code{NightResolved} entry.

@@ -1,0 +1,64 @@
+\section{Key Scenarios}
+The sequence diagrams below cover problems P1--P9. All assume a five-node cluster with a quorum of three, the GM included.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{lYl}
+\toprule
+\textbf{Figure} & \textbf{Scenario} & \textbf{Problems} \\
+\midrule
+\ref{fig:diagrams-17} & Join, start, receive the role & P5, security \\
+\ref{fig:diagrams-18} & Normal vote & P7, P9 \\
+\ref{fig:diagrams-19} & Night barrier, GM crashes before the result commits & P6, P8 \\
+\ref{fig:diagrams-20} & GM crash and election & P1, P2, P3, P5 \\
+\ref{fig:diagrams-21} & Duplicate retry across two GMs & P7 \\
+\ref{fig:diagrams-22} & 2--3 partition and the old GM returns & P4 \\
+\ref{fig:diagrams-23} & Two candidates in the same term & P3, P4 \\
+\ref{fig:diagrams-24} & Client loses its entry node and resumes & P1, P7 \\
+\ref{fig:diagrams-25} & Node restart: snapshot, replay, catch-up & P5 \\
+\ref{fig:diagrams-26} & Recording the result with 2PC (Could) & Ch7 \\
+\ref{fig:diagrams-27} & Activity: how the GM handles one write & P5, P7 \\
+\bottomrule
+\end{tabularx}
+\caption{Scenario index}
+\label{tab:scenarios}
+\end{table}
+
+\subsection{Join, start and role assignment}
+\fig[0.6]{diagrams-17}{Sequence: join, start, receive the role}
+The entry node creates the player id and token; the log stores only the token hash. Roles are not sent through the log: every node computes them from the seed in \code{GameStarted}, so all nodes agree without exchanging secrets.
+
+\subsection{Normal vote}
+\fig[0.5]{diagrams-18}{Sequence: normal vote}
+The vote is committed once three of five nodes store offset 42. The entry node waits until it has applied offset 42 itself before answering the client, which gives read-your-writes.
+
+\subsection{Night barrier with a GM crash}
+\fig[0.62]{diagrams-19}{Sequence: night barrier, the GM crashes before the result commits}
+Entry 54 (\code{NightResolved}) never reached a majority, so the new GM does not have it, and the entry is lost on purpose. The new GM's NoOp takes offset 54. After the NoOp commits, the new GM sees \code{PhaseClosed} at 53 with no result, recomputes the result from the entries before 53, and gets the same answer. If entry 54 \textit{had} reached a majority, the election rule would guarantee that the new GM has it, the NoOp would commit it, and no recomputation would happen.
+
+\subsection{GM crash and election}
+\fig[0.5]{diagrams-20}{Sequence: GM crash and election}
+
+\subsection{Duplicate retry across two GMs}
+\fig[0.5]{diagrams-21}{Sequence: duplicate retry across two GMs}
+
+\subsection{Network partition and the returning GM}
+\fig[0.6]{diagrams-22}{Sequence: 2--3 partition and the old GM returns}
+The client whose Vote A was dropped never received an ACK, so it retries. No acknowledged action is lost (NFR-CON-01).
+
+\subsection{Two candidates in the same term}
+\fig[0.55]{diagrams-23}{Sequence: two candidates in the same term (the v1 counter-example)}
+
+\subsection{Client resume}
+\fig[0.5]{diagrams-24}{Sequence: client loses its entry node and resumes}
+
+\subsection{Node restart}
+\fig[0.5]{diagrams-25}{Sequence: node restart with snapshot, replay and catch-up}
+
+\subsection{Two-phase commit with the Stats service (Could)}
+\fig[0.45]{diagrams-26}{Sequence: recording the game result with 2PC}
+If Stats votes ABORT, or does not answer before a decision is logged, the decision is ABORT.
+
+\subsection{GM write handling}
+\fig[0.7]{diagrams-27}{Activity: how the GM handles one write}

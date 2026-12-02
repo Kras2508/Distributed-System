@@ -1,0 +1,188 @@
+\section{Requirements}
+
+\subsection{Actors}
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{llY}
+\toprule
+\textbf{Actor} & \textbf{Kind} & \textbf{Description} \\
+\midrule
+Player & Primary & Uses the client CLI. Specialised into Villager, Wolf, Guard and Seer once roles are assigned \\
+Wolf / Guard / Seer & Primary (specialises Player) & Have an additional night action \\
+Host & Primary (specialises Player) & The first player to join; may start the game \\
+Operator & Primary & Runs the demo: views cluster status, injects faults, restarts nodes \\
+Phase timer & Secondary (system) & Counts the phase deadline on the GM and triggers phase closing \\
+Stats service & Secondary (external, Could) & Stores game results; participant in 2PC \\
+\bottomrule
+\end{tabularx}
+\caption{Actors}
+\label{tab:actors}
+\end{table}
+
+\noindent The GM is \textbf{not} an actor. It is a role inside the system: whichever node is currently the leader of the log.
+
+\subsection{Use case diagrams}
+\fig[0.62]{diagrams-1}{Use cases of players}
+\fig[0.42]{diagrams-2}{Use cases of the operator and the system}
+
+\subsection{Use case specifications}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.2\textwidth}>{\raggedright\arraybackslash}p{0.74\textwidth}}
+\caption{Main use case specifications}\label{tab:ucspec}\\
+\toprule
+\multicolumn{2}{l}{\textbf{UC01 Join room} \quad Actor: Player \quad FR: M7-01, M8-01, M1-08} \\
+\midrule
+Precondition & The client is connected to any node (its \textit{entry node}); the game is in \code{Lobby}. \\
+Main flow & (1) Client sends \code{join\{name, requestId, clientSeq\}}. (2) The entry node creates \code{playerId} and a 128-bit \code{token}, and forwards \code{PlayerJoined\{playerId, name, tokenHash\}} to the GM. (3) The GM appends it and commits it by quorum. (4) The entry node waits until \code{lastApplied} $\geq$ offset and returns \code{\{playerId, token, offset\}}. (5) Every node publishes \code{PlayerJoined} on topic \code{game}. \\
+Alternatives & 3a. Room full or game started: \code{apply} returns \code{Rejected(ROOM\_FULL | GAME\_STARTED)}. 3b. Election in progress: the entry node holds the command and retries. \\
+Postcondition & A committed \code{PlayerJoined} entry exists; only the client holds the token, the log holds its hash. \\
+\midrule
+\multicolumn{2}{l}{\textbf{UC02 Start game} \quad Actor: Host \quad FR: M7-02, M7-03} \\
+\midrule
+Precondition & At least 5 players; phase \code{Lobby}. \\
+Main flow & (1) Host sends \code{start}. (2) The GM draws a \code{seed}, appends \code{GameStarted\{seed\}} and commits it. (3) Every node applies it and assigns roles deterministically from the seed. (4) The GM appends \code{PhaseStarted\{Night, 1, deadline\}}. \\
+Alternatives & Not the host, or too few players: \code{Rejected}. \\
+Postcondition & All nodes hold the same role table; each client receives its own role on \code{player:<id>}, wolves receive their team on \code{wolves}. \\
+\midrule
+\multicolumn{2}{l}{\textbf{UC04 Night action (UC04a/b/c)} \quad Actors: Wolf, Guard, Seer \quad FR: M6-01, M5-02, M4-07} \\
+\midrule
+Precondition & Night phase open; valid token; actor alive. \\
+Main flow & (1) Client sends \code{nightAction\{kind, target, requestId, clientSeq, token\}}. (2) Entry node checks the token and forwards. (3) GM deduplicates, appends \code{NightAction}, commits. (4) ACK to the client. (5) If every living role has acted: UC10. \\
+Alternatives & 1a. Choosing again: the later entry replaces the earlier one for the same actor. 3a. Known \code{requestId}: return the old result, append nothing. 3b. \code{clientSeq} not newer than the last committed one: \code{Rejected(STALE)}. 3c. Wrong role, dead, or phase closed: \code{Rejected}. \\
+Postcondition & The action is stored on a majority; nobody else learns its content. \\
+\midrule
+\multicolumn{2}{l}{\textbf{UC06 Vote to hang} \quad Actor: living Player \quad FR: M7-05..08, M5-02} \\
+\midrule
+Precondition & Day phase open. \\
+Main flow & (1) \code{castVote\{target, requestId, clientSeq, token\}}. (2) Forward; the GM appends \code{CastVote} and commits. (3) \code{VoteCast} is published. (4) All voted or time out: UC10, then the GM appends \code{VoteTallied\{hanged | null\}}. \\
+Alternatives & GM crashes after commit but before the ACK: the client retries with the same \code{requestId} through the new GM, which returns the old offset. \\
+Postcondition & Every node computes the same hanging result. \\
+\midrule
+\multicolumn{2}{l}{\textbf{UC08 Reconnect (Resume)} \quad Actor: Player \quad FR: M8-03, M8-04} \\
+\midrule
+Precondition & The client holds \code{playerId}, \code{token}, \code{lastOffset}. \\
+Main flow & (1) The entry node is lost; the client tries the next node in its list. (2) Sends \code{resume\{playerId, token, lastOffset\}}. (3) The node checks \code{hash(token)} and replays events from \code{lastOffset + 1} that this player may see. (4) The client resends unacknowledged requests with their original \code{requestId}. \\
+Alternatives & Wrong token: rejected and the socket is closed. \\
+\midrule
+\multicolumn{2}{l}{\textbf{UC10 Close phase (barrier)} \quad Actor: Phase timer \quad FR: M6-01..04, M7-06} \\
+\midrule
+Main flow & (1) The GM sees that every living role has acted, or the deadline expired. (2) It appends \code{PhaseClosed\{phase, round, reason\}} and commits it. (3) It computes the result with a deterministic function over the entries before \code{PhaseClosed}. (4) It appends \code{NightResolved} or \code{VoteTallied} and commits. (5) It appends the next \code{PhaseStarted} or \code{GameEnded}. \\
+Alternatives & The GM crashes between (2) and (4): the new GM, after its NoOp commits, finds \code{PhaseClosed} without a result, recomputes it and gets the same answer. \\
+\midrule
+\multicolumn{2}{l}{\textbf{UC12 Inject faults} \quad Actor: Operator \quad FR: M9-01..05} \\
+\midrule
+Main flow & The admin CLI calls a node's HTTP admin endpoint: \code{kill}, \code{kill-after}, \code{pause}, \code{drop}, \code{delay}, \code{partition}, \code{heal}. The node's transport applies the rule; admin traffic itself is never affected. \\
+\midrule
+\multicolumn{2}{l}{\textbf{UC15 Record the result (Could)} \quad Actors: Stats service, GM \quad FR: M6-05} \\
+\midrule
+Main flow & (1) The GM commits \code{StatsTxPrepare} and sends PREPARE. (2) Stats stores the result as pending and votes. (3) The GM commits \code{StatsTxDecision\{COMMIT|ABORT\}} in the log. (4) It sends the decision. \\
+Alternatives & The GM crashes after (3): the new GM reads the decision from the log and resends it, so the participant is never blocked. \\
+\bottomrule
+\end{longtable}
+
+\subsection{Functional requirements}
+Requirements are grouped by module. Priorities follow MoSCoW. The owner column refers to the task allocation in Section~\ref{sec:plan}.
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.12\textwidth}>{\raggedright\arraybackslash}p{0.62\textwidth}ll}
+\caption{Functional requirements}\label{tab:fr}\\
+\toprule
+\textbf{ID} & \textbf{Requirement} & \textbf{Prio.} & \textbf{Problem} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{ID} & \textbf{Requirement} & \textbf{Prio.} & \textbf{Problem} \\
+\midrule
+\endhead
+\multicolumn{4}{l}{\textit{M1 Transport and RPC (Qbao)}} \\
+FR-M1-01 & TCP between nodes, 4-byte length-prefix framing, automatic reconnect & Must & P1 \\
+FR-M1-02 & Envelope carries term, Lamport time, senderId, requestId & Must & P4, P7 \\
+FR-M1-03 & Stubs/skeletons for Election, Replication and Forward; RPC with timeouts & Must & P2 \\
+FR-M1-04 & One-way heartbeat (empty AppendEntries) every 300\,ms & Must & P2 \\
+FR-M1-05 & No separate registry; every node answers \code{WhoIsGM}; node list from configuration & Must & P1 \\
+FR-M1-06 & Every node publishes committed events to its own clients, with the offset & Must & P1 \\
+FR-M1-07 & Forward RPC with retries; replies matched by requestId & Must & P7 \\
+FR-M1-08 & The entry node forwards writes to the GM; while there is no GM it queues them and retries every 200\,ms for up to 5\,s, then returns \code{TIMEOUT}; clients retry with the same requestId, so nothing is duplicated & Must & P1, P7 \\
+FR-M1-09 & In-memory transport with the same interface, supporting drop, delay and partition & Must & MNT \\
+\multicolumn{4}{l}{\textit{M2 Cluster and failure detection (Qbao)}} \\
+FR-M2-01 & Load \code{config/cluster.json}; quorum $= \lfloor N/2 \rfloor + 1$ & Must & P2 \\
+FR-M2-02 & Randomised election timeout 1.5--3\,s, re-drawn on every reset & Must & P2 \\
+FR-M2-03 & Track alive/suspected per peer for \code{/status}; never used for safety & Should & P2 \\
+\multicolumn{4}{l}{\textit{M3 Leadership (Qbao)}} \\
+FR-M3-01 & A backup whose election timeout expires becomes a candidate, increments the term and sends RequestVote & Must & P2, P3 \\
+FR-M3-02 & Each node casts at most one vote per term; term and votedFor are fsynced before replying & Must & P4 \\
+FR-M3-03 & Vote only for a candidate whose (lastLogTerm, lastLogOffset) is at least as large as one's own & Must & P5 \\
+FR-M3-04 & A candidate becomes GM with $\geq \lfloor N/2 \rfloor + 1$ votes in the same term & Must & P3, P4 \\
+FR-M3-05 & Every node rejects messages with a lower term and returns its term; a higher term turns it into a backup & Must & P4 \\
+FR-M3-06 & A new GM commits a NoOp of its own term before serving clients & Must & P5 \\
+FR-M3-07 & A GM that does not hear from a majority within one election timeout steps down; the minority side reports ``waiting'' & Must & P4 \\
+\multicolumn{4}{l}{\textit{M4 Replication and recovery (Qbao)}} \\
+FR-M4-01 & Every valid action is an append-only entry with (term, offset) & Must & P5 \\
+FR-M4-02 & AppendEntries carries (prevTerm, prevOffset); backups check the match and truncate conflicts & Must & P4, P5 \\
+FR-M4-03 & An entry commits only when stored on a majority and of the current term; clients are acknowledged after commit & Must & P5, P7 \\
+FR-M4-04 & A lagging backup is repaired by decreasing \code{nextOffset} & Must & P5 \\
+FR-M4-05 & Snapshot at the end of every phase, written atomically & Should & P5 \\
+FR-M4-06 & Recovery = load snapshot + replay the log & Must & P5 \\
+FR-M4-07 & The requestId table is rebuilt from the log, so it survives GM changes & Must & P7 \\
+FR-M4-08 & Log, term and votedFor are fsynced before any reply that depends on them & Must & P4, P5 \\
+\multicolumn{4}{l}{\textit{M5 Ordering and logical clocks (Kras)}} \\
+FR-M5-01 & Processing order = offset assigned by the GM & Must & P6 \\
+FR-M5-02 & Requests carry an increasing clientSeq; a request with seq $\leq$ the client's last committed seq is dropped, unless it has the same requestId (old result returned) & Must & P7 \\
+FR-M5-03 & Every node keeps a Lamport clock on inter-node messages and writes it on every log line & Must & P6, obs. \\
+FR-M5-04 & Tool that merges the logs of the 5 nodes by (lamport, nodeId) & Should & obs. \\
+FR-M5-05 & Vector clocks on inter-node messages; debug tool shows Past(e) & Could & obs. \\
+\multicolumn{4}{l}{\textit{M6 Night result (Kras)}} \\
+FR-M6-01 & The GM closes the night when all actions are in or the deadline expires; closing is a \code{PhaseClosed} entry & Must & P8 \\
+FR-M6-02 & The night result is one \code{NightResolved} entry, applied only after commit & Must & P8 \\
+FR-M6-03 & The result function is deterministic and reads only entries before \code{PhaseClosed} & Must & P8 \\
+FR-M6-04 & A new GM that finds \code{PhaseClosed} without \code{NightResolved} recomputes and commits it & Must & P8 \\
+FR-M6-05 & 2PC between the game cluster and a Stats service at game end, decision stored in the log & Could & -- \\
+\multicolumn{4}{l}{\textit{M7 Game rules (Kras)}} \\
+FR-M7-01 & Lobby: 5--10 players; the first player is the host & Must & -- \\
+FR-M7-02 & Roles are assigned deterministically from the seed in \code{GameStarted} & Must & P5 \\
+FR-M7-03 & \code{apply(state, entry)} is pure and deterministic, with \code{hash(state)} & Must & A7 \\
+FR-M7-04 & The game is a state machine Lobby $\rightarrow$ Night $\rightarrow$ Day $\rightarrow$ (Night \ldots) $\rightarrow$ End. All rule checks (phase, role, alive, target) live in deterministic \code{apply}; a violating entry stays in the log but applies as \code{Rejected(reason)} and is marked as processed & Must & P5, P8 \\
+FR-M7-05 & Day: living players vote; a later vote replaces an earlier one & Must & P9 \\
+FR-M7-06 & The day barrier works like the night: \code{PhaseClosed\{all|timeout\}} & Must & P8, P9 \\
+FR-M7-07 & The tally is one deterministic \code{VoteTallied} entry; a tie hangs nobody & Must & P9 \\
+FR-M7-08 & Win conditions checked after every result entry; \code{GameEnded} & Must & P9 \\
+\multicolumn{4}{l}{\textit{M8 Client and gateway (Kras)}} \\
+FR-M8-01 & Socket.IO gateway; join issues \code{playerId} + 128-bit token; the log keeps only its hash & Must & SEC \\
+FR-M8-02 & The client creates unique requestIds and retries unacknowledged requests with the same id & Must & P7 \\
+FR-M8-03 & The client changes node only when its entry node is lost, and resends unacknowledged requests & Must & P1, P7 \\
+FR-M8-04 & Resume with (playerId, token, lastOffset) & Must & P1, SEC \\
+FR-M8-05 & Report success only after the entry node has applied up to the acknowledged offset & Should & Ch10 \\
+FR-M8-06 & Topics \code{game}, \code{player:<id>}, \code{wolves}; subscription requires a valid token & Must & SEC \\
+FR-M8-07 & Client CLI with join, start, kill, protect, inspect, vote and state commands & Must & -- \\
+\multicolumn{4}{l}{\textit{M9 Operations and demo (Kras)}} \\
+FR-M9-01 & HTTP \code{/status} on every node & Must & obs. \\
+FR-M9-02 & Fault injection: kill, kill-after, pause, drop, delay, partition, heal & Must & demo \\
+FR-M9-03 & Admin CLI that operates on the whole cluster & Must & demo \\
+FR-M9-04 & Docker Compose with 5 nodes and data volumes & Must & demo \\
+FR-M9-05 & Measurement scripts (failover time, spurious elections, hashes) with CSV output & Should & NFR \\
+\bottomrule
+\end{longtable}
+
+\subsection{Non-functional requirements}
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.14\textwidth}>{\raggedright\arraybackslash}p{0.42\textwidth}>{\raggedright\arraybackslash}p{0.38\textwidth}}
+\caption{Non-functional requirements and how they are verified}\label{tab:nfr}\\
+\toprule
+\textbf{ID} & \textbf{Requirement} & \textbf{Verification} \\
+\midrule
+NFR-FT-01 & The game continues with up to 2 crashed nodes, including the GM & Kill 2 nodes during a game; it reaches \code{GameEnded} \\
+NFR-FT-02 & A restarted node catches up with matching hash & Scenario of Figure~\ref{fig:diagrams-25} \\
+NFR-AV-01 & New GM acknowledges the first request $\leq$ 5\,s after the old GM dies & Kill the GM 10 times, measure p95 \\
+NFR-AV-02 & No spurious election with network delay $\leq$ 500\,ms & Inject 500\,ms delay for 5 minutes, count term increases \\
+NFR-CON-01 & No acknowledged action is ever lost & Chaos test: compare client ACKs with the log \\
+NFR-CON-02 & No action takes effect twice & 30\% random retries; duplicate requestIds in the log = 0 \\
+NFR-CON-03 & At most one GM per term; the minority commits nothing & 3--2 and 2--3 partitions; two-candidates test \\
+NFR-CON-04 & All nodes have the same stateHash at the same commitOffset & Compare hashes after every phase \\
+NFR-CON-05 & No ``dead and saved at the same time'' state & Kill the GM right after \code{PhaseClosed}, before \code{NightResolved} \\
+NFR-PERF-01 & p95 command-to-ACK latency $\leq$ 200\,ms without faults, 10 clients & 10 clients $\times$ 100 commands \\
+NFR-SEC-01 & A client receives only its own role; private topics need the token & Resume with another player's id and no token is refused \\
+NFR-OBS-01 & Every log line has (lamport, nodeId, term) and can be merged into one timeline & Run the merge tool on demo logs \\
+NFR-TR-01 & Failover is transparent: clients need not change node when the GM dies & Client on node 2, kill the GM, no reconnect \\
+NFR-MNT-01 & Unit tests for M3, M4, M6 on an in-memory transport with drop, delay, partition & \code{npm test} passes \\
+NFR-PORT-01 & The cluster starts with one \code{docker compose up} & Fresh machine \\
+\bottomrule
+\end{longtable}

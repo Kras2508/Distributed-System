@@ -1,0 +1,95 @@
+\section{Communication, Publish/Subscribe and Security}
+A client stays attached to \textbf{any one node}, its entry node, and does not need to know which node is the GM. The entry node forwards writes to the GM and pushes committed events to its own clients. If the GM dies the client does nothing; only when the entry node itself dies does the client move to another node. This gives the failure and location transparency of Chapter~1.
+
+\subsection{Hand-written RPC layer (M1)}
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{lY}
+\toprule
+\textbf{Aspect} & \textbf{Decision} \\
+\midrule
+Transport & TCP via Node.js \code{net}; one connection per node pair, reconnect with 100\,ms to 1\,s backoff \\
+Framing & \code{[uint32 big-endian length N][N bytes of UTF-8 JSON]}, at most 4\,MB per frame \\
+Marshalling & JSON plus schema validation \\
+Stub / skeleton & \code{ElectionStub}, \code{ReplicationStub}, \code{ForwardStub} marshal on the caller side; \code{RpcServer.register(type, handler)} unmarshals and dispatches on the callee side \\
+Call styles & Synchronous RPC (RequestVote, AppendEntries, wait with timeout); asynchronous RPC returning a Promise (Forward); one-way (heartbeat with no entries) \\
+Semantics & Client retries with the same requestId $\rightarrow$ at-least-once; GM deduplicates with the table in the log $\rightarrow$ exactly-once effects \\
+Binding & No registry. Addresses are hard-wired in \code{config/cluster.json} (Chapter~2); any node answers \code{WhoIsGM} from its own state, so there is no new single point of failure \\
+Admin & Separate HTTP port \code{500x}, outside the fault injector, so the operator can still control a partitioned node \\
+\bottomrule
+\end{tabularx}
+\caption{RPC layer design}
+\label{tab:rpc}
+\end{table}
+
+\noindent Every message between nodes uses one envelope:
+\begin{lstlisting}[style=term]
+interface Envelope<P> {
+  type: MessageType;   // RequestVote | AppendEntries | Forward | WhoIsGM | ... and replies
+  term: number;        // sender's term: fencing token
+  lamport: number;     // sender's Lamport clock after tick
+  senderId: number;
+  requestId: string;   // `${senderId}-${counter}`, used to match replies
+  replyTo?: string;    // only on replies
+  payload: P;
+}
+\end{lstlisting}
+
+\noindent \textbf{Term rule}, applied by \code{RpcServer} before any handler runs: if \code{env.term < currentTerm}, reply at once with \code{success/granted = false} and the current term; if \code{env.term > currentTerm}, set \code{currentTerm = env.term}, clear \code{votedFor}, fsync, become a backup, then continue.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{llYY}
+\toprule
+\textbf{Message} & \textbf{Direction} & \textbf{Payload} & \textbf{Reply} \\
+\midrule
+RequestVote & Candidate $\rightarrow$ all & \code{candidateId, lastLogTerm, lastLogOffset} & \code{granted} \\
+AppendEntries & GM $\rightarrow$ backup & \code{leaderId, prevTerm, prevOffset, entries[], commitOffset} & \code{success, lastOffset, conflictOffset?, conflictTerm?} \\
+Forward & Entry node $\rightarrow$ GM & A proposed entry & \code{ok, offset?, reason?, leaderId?} \\
+WhoIsGM & Any $\rightarrow$ any & -- & \code{leaderId, term} \\
+StatsPrepare / Decision & GM $\rightarrow$ Stats & \code{txId, result | decision} & \code{vote | ack} \\
+\bottomrule
+\end{tabularx}
+\caption{Messages between nodes}
+\label{tab:messages}
+\end{table}
+
+\subsection{Client API}
+Clients use Socket.IO namespace \code{/game}. Every command carries a \code{requestId} and an increasing \code{clientSeq}; every command after \code{join} carries the token. Replies use Socket.IO acknowledgements.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{lYY}
+\toprule
+\textbf{Command} & \textbf{Payload} & \textbf{Acknowledgement} \\
+\midrule
+\code{join} & \code{name, requestId, clientSeq} & \code{ok, playerId, token, offset} \\
+\code{start} & \code{playerId, token, requestId, clientSeq} & \code{ok, offset} or \code{ok=false, reason} \\
+\code{nightAction} & \code{\ldots, kind, targetId} & as above \\
+\code{castVote} & \code{\ldots, targetId} & as above \\
+\code{resume} & \code{playerId, token, lastOffset} & \code{ok, missed events} \\
+\code{state} & \code{playerId, token} & Public state plus the caller's own role \\
+\bottomrule
+\end{tabularx}
+\caption{Client commands}
+\label{tab:clientapi}
+\end{table}
+
+\subsection{Publish/subscribe and consistent reads}
+\begin{itemize}
+  \item Topics: \code{game} (public), \code{player:<id>} (own role, inspection result), \code{wolves} (wolf team and wolf choices).
+  \item Each node applies committed entries and publishes the matching events to the clients connected to it, tagged with the \code{offset}. A client drops any event whose offset it has already seen.
+  \item \textbf{Read-your-writes} (Chapter~10): the ACK carries the entry's offset. The entry node reports success only when its own \code{lastApplied} $\geq$ that offset, so a client's screen never goes back in time relative to the action it just took.
+  \item A reconnecting client sends \code{Resume\{playerId, token, lastOffset\}}; the node replays the events from \code{lastOffset + 1} that this player may see.
+\end{itemize}
+
+\subsection{Security of roles}
+\begin{itemize}
+  \item On join, the \textbf{entry node} creates \code{playerId = p-<nodeId>-<uuid>} and a 128-bit random token. Only \code{playerId} and \code{sha256(token)} go into the \code{PlayerJoined} payload, so every node has the same values on replay. The token itself is returned only to the client. Every node checks tokens against the hash in its applied state (ADR-06, ADR-07).
+  \item Subscribing to \code{player:<id>} or \code{wolves}, and every action, require a valid token. Without this, anyone who knows a playerId could read that player's role.
+  \item Events on the \code{game} topic never contain the role of a living player.
+  \item Votes are public (\code{VoteCast}), as in the usual Werewolf rules; night actions are not.
+\end{itemize}

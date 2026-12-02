@@ -1,0 +1,17 @@
+\section{Conclusion}
+WolfNet v2 replaces the ad-hoc coordination of v1 with a replicated state machine in the style of Raft. One log, one election rule and one commit rule solve all nine problems: the GM is no longer a single point of failure (P1--P3); split brain cannot produce two decisions because votes are cast once per term and commits need a majority (P4); a new GM always holds every committed entry (P5); the order of actions is the log order, and night actions commute anyway (P6); retries are made harmless by deduplication stored in the log (P7); and the night and day results are atomic because each is a single committed entry computed by a deterministic function (P8, P9).
+
+The redesign also puts each textbook technique where it belongs. Bully, Lamport-ordered actions and ``2PC between replicas'' are replaced by term-based voting, log offsets and quorum commit. Lamport clocks are still used, for merging logs; 2PC is still used, between the game cluster and an independent Stats service with a replicated coordinator.
+
+\paragraph{Limitations.} No log compaction or \code{InstallSnapshot}, so the log grows for the whole game; a fixed membership; no tolerance of Byzantine nodes, which would require $N \geq 3f+1$; and no availability on the minority side of a partition, which is the price of choosing CP.
+
+\paragraph{Future work.} Log compaction, joint-consensus membership changes, read leases for faster consistent reads, and a web client.
+
+\begin{thebibliography}{9}
+\bibitem{raft} D.~Ongaro and J.~Ousterhout, ``In Search of an Understandable Consensus Algorithm,'' in \textit{Proc. USENIX ATC}, 2014.
+\bibitem{flp} M.~J.~Fischer, N.~A.~Lynch and M.~S.~Paterson, ``Impossibility of Distributed Consensus with One Faulty Process,'' \textit{Journal of the ACM}, 32(2), 1985.
+\bibitem{lamport} L.~Lamport, ``Time, Clocks, and the Ordering of Events in a Distributed System,'' \textit{Communications of the ACM}, 21(7), 1978.
+\bibitem{paxoscommit} J.~Gray and L.~Lamport, ``Consensus on Transaction Commit,'' \textit{ACM Transactions on Database Systems}, 31(1), 2006.
+\bibitem{c4} S.~Brown, \textit{The C4 Model for Visualising Software Architecture}, c4model.com.
+\bibitem{tanenbaum} M.~van Steen and A.~S.~Tanenbaum, \textit{Distributed Systems}, 4th ed., 2023.
+\end{thebibliography}

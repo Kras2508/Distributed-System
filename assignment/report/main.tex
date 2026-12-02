@@ -1,0 +1,41 @@
+\documentclass[12pt]{article}
+\input{section/packages}
+\lhead{\includegraphics[scale = 0.05]{logo_alt.png} HCMUT}
+\rhead{Distributed System -- WolfNet: System Design Report}
+\cfoot{}
+\rfoot{page \thepage\ of \pageref{LastPage}}
+\fancypagestyle{firstpagestyle}
+
+\begin{document}
+\selectlanguage{vietnamese}
+\pagenumbering{gobble}
+\hypersetup{pageanchor=false}
+\input{section/0_title}
+
+\newpage
+\hypersetup{pageanchor=true}
+\pagenumbering{arabic}
+\renewcommand{\contentsname}{Table of Contents}
+\renewcommand{\listfigurename}{List of Figures}
+\renewcommand{\listtablename}{List of Tables}
+\renewcommand{\refname}{References}
+\tableofcontents
+\listoffigures
+\listoftables
+
+\newpage
+\input{section/1_intro}
+\input{section/2_model}
+\input{section/3_requirements}
+\input{section/4_architecture}
+\input{section/5_detailed}
+\input{section/6_algorithms}
+\input{section/7_communication}
+\input{section/8_scenarios}
+\input{section/9_testing}
+\input{section/10_plan}
+\input{section/11_conclusion}
+\appendix
+\input{section/12_appendix}
+
+\end{document}

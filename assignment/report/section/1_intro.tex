@@ -1,0 +1,48 @@
+\section{Introduction}
+
+\subsection{Problem}
+Werewolf (\textit{Ma Sói}) is a social deduction game run by a Game Master (GM). The GM keeps every player's role secret, collects the secret night actions of the Wolves, the Guard and the Seer, announces who died, and counts the day vote that decides who is hanged. In an online version the GM is a server. If that server is a single process, a crash in the middle of a vote loses the whole game: the roles, the actions already taken, and the votes already cast.
+
+\textbf{WolfNet} removes this single point of failure. The game state lives in a \textbf{replicated log} kept by a cluster of five identical nodes. The node that currently plays the GM is just the \textit{leader} of that log. When it crashes, the remaining nodes elect a new GM, which continues the same game from the same log.
+
+\subsection{Goals}
+\begin{enumerate}[label=G\arabic*.]
+  \item \textbf{Self-healing GM.} When the GM crashes, the cluster elects a new one and serves the next request within 5 seconds, without any action from the players.
+  \item \textbf{No lost actions.} An action that a player has been told succeeded is never lost.
+  \item \textbf{No duplicates.} Retrying a request (for example, pressing ``vote'' again after a timeout) never produces two votes.
+  \item \textbf{No contradictions.} All nodes reach the same state at the same log position, and two GMs can never both make decisions.
+\end{enumerate}
+
+\subsection{Game rules in scope}
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{lY}
+\toprule
+\textbf{Item} & \textbf{Rule} \\
+\midrule
+Players & 5--10 \\
+Roles & Wolf (1 for 5--7 players, 2 for 8--10), Guard (1), Seer (1), Villager (the rest) \\
+Role assignment & Deterministic function of the \code{seed} stored in the \code{GameStarted} entry \\
+Night & Wolves pick a victim (if wolves disagree, the wolf action with the highest log offset wins); the Guard protects one player (not the same player two nights in a row); the Seer learns whether one player is a wolf \\
+Night result & The victim dies unless the Guard protected them \\
+Day & Every living player votes; a later vote replaces an earlier one \\
+Tally & Most votes is hanged; a tie or no votes hangs nobody \\
+Win & Villagers win when no wolf is alive; wolves win when wolves $\geq$ other living players \\
+Deadlines & Night 30\,s, day 60\,s (configurable); when time runs out the phase closes with the actions received so far \\
+\bottomrule
+\end{tabularx}
+\caption{Game rules implemented by WolfNet}
+\label{tab:rules}
+\end{table}
+
+\subsection{Approach in one paragraph}
+Every player action, and every decision of the GM (closing a phase, the night result, the vote tally), is an \textbf{entry in one replicated log}. A node elected by a majority vote for a \textit{term} appends entries, replicates them with \code{AppendEntries}, and treats an entry as \textit{committed} once a majority of the five nodes stores it. Every node applies committed entries in log order through the same deterministic function \code{apply(state, entry)}, so every node computes the same game. This is a simplified Raft~\cite{raft} implemented from scratch on top of TCP, which is the subject of the project.
+
+\subsection{Scope}
+\textbf{In scope:} term-based leader election, log replication with log matching, quorum commit, snapshot and replay on restart, exactly-once effects through request deduplication, a night barrier, a self-written RPC layer, publish/subscribe to clients, fault injection, and a five-node Docker deployment.
+
+\textbf{Out of scope:} log compaction and \code{InstallSnapshot}, cluster membership changes, Byzantine faults, MapReduce, edge caching, physical clock synchronisation (Berkeley/Cristian), and a web UI. Two-phase commit with a Stats service and vector clocks are optional (``Could'') items.
+
+\subsection{Technology}
+TypeScript on Node.js 22 LTS, NestJS for modules, dependency injection and the WebSocket gateway, Socket.IO between clients and nodes, pino for logging and Jest for tests. The distributed core (RPC, election, replication, deduplication, barrier) is written by hand on the Node.js \code{net} module. We deliberately do not use etcd, ZooKeeper, Kafka or gRPC for the core, because they would replace exactly the part the course asks us to build. Kafka would also add another centralised dependency.
