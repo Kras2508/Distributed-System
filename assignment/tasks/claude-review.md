@@ -40,7 +40,7 @@ checklist: [REVIEW.md](../REVIEW.md), CI: [.github/workflows/wolfnet-ci.yml](../
    ```
    Nếu dùng API key thay vì gói: `gh secret set ANTHROPIC_API_KEY ...` và trong workflow đổi
    `claude_code_oauth_token` thành dòng `anthropic_api_key` đang comment sẵn.
-   (Cách tắt: chạy `/install-github-app` trong Claude Code, nó làm bước 1–2 và mở PR tạo workflow —
+   (Cách nhanh: chạy `/install-github-app` trong Claude Code, nó làm bước 1–2 và mở PR tạo workflow —
    nếu dùng cách này, giữ workflow của repo này và xoá file workflow trùng nó tạo ra.)
 3. Qbao (`qbao-915`) đã là collaborator quyền Write — push branch thẳng vào repo, **không dùng fork**
    (workflow bỏ qua PR từ fork và PR từ fork không có secret).
