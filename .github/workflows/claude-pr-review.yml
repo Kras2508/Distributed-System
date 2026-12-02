@@ -20,6 +20,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
+      actions: read
       id-token: write
     steps:
       - uses: actions/checkout@v6
@@ -38,18 +39,23 @@ jobs:
             Trước khi review, đọc assignment/REVIEW.md (checklist bắt buộc) và file task liên quan
             trong assignment/tasks/ (ID task thường nằm trong tên branch hoặc tiêu đề PR).
 
+            Người đọc review là sinh viên đang học; mục tiêu là để họ HIỂU lỗi và tự sửa được.
+
             Việc cần làm:
-            1. `gh pr view` và `gh pr diff` để hiểu thay đổi.
-            2. Kiểm tra theo assignment/REVIEW.md. Chỉ báo vấn đề có thật, có căn cứ trong code;
-               không báo chuyện style vụn vặt.
-            3. Với mỗi lỗi cụ thể: comment inline đúng dòng bằng
-               mcp__github_inline_comment__create_inline_comment (confirmed: true),
-               ghi rõ: lỗi gì, kịch bản gây sai, cách sửa gợi ý.
-            4. Cuối cùng đăng ĐÚNG MỘT comment tổng kết bằng `gh pr comment`, viết tiếng Việt, mở đầu bằng:
-               - "✅ OK — sẵn sàng merge" nếu không có lỗi mức Must-fix; hoặc
-               - "❌ Cần sửa" kèm danh sách lỗi Must-fix (mỗi lỗi một dòng, có file:dòng).
-               Sau đó là mục "Gợi ý (không chặn merge)" nếu có, và một dòng "Đã kiểm: ..." liệt kê
-               các mục checklist đã xem. Nhắc tác giả @<PR AUTHOR> khi verdict là "Cần sửa".
+            1. `gh pr view`, `gh pr diff`, `gh pr checks` để hiểu thay đổi và trạng thái CI.
+               Đọc thêm code xung quanh (Read/Grep) khi cần để chắc chắn lỗi là thật.
+            2. Kiểm tra theo assignment/REVIEW.md. Chỉ báo vấn đề có thật, có căn cứ trong code.
+            3. Với MỖI lỗi, comment inline đúng dòng bằng
+               mcp__github_inline_comment__create_inline_comment (confirmed: true), theo đúng mẫu
+               "Cách viết một lỗi" trong assignment/REVIEW.md: mức độ, vấn đề, kịch bản gây sai cụ thể
+               (trạng thái/đầu vào → kết quả sai), vì sao sai (mục checklist, FR, ADR, chương lý thuyết),
+               cách sửa kèm đoạn code (dùng khối ```suggestion khi sửa gọn trong vài dòng), và test nên thêm.
+            4. Nếu CI đỏ: đọc log lỗi (`gh run view --log-failed`), giải thích nguyên nhân và cách sửa
+               trong comment tổng kết.
+            5. Cuối cùng đăng ĐÚNG MỘT comment tổng kết bằng `gh pr comment`, tiếng Việt, theo mẫu
+               "Comment tổng kết" trong assignment/REVIEW.md. Dòng đầu tiên phải là
+               "✅ OK — sẵn sàng merge" (không có Must-fix và CI xanh) hoặc "❌ Cần sửa".
+               Khi "❌ Cần sửa", nhắc @${{ github.event.pull_request.user.login }}.
             Không approve, không request changes, không push code, không merge.
           claude_args: |
-            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*)"
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr checks:*),Bash(gh run view:*),Read,Grep,Glob"

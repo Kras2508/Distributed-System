@@ -33,3 +33,48 @@ Mức **Must-fix** chặn merge. Mức **Gợi ý** không chặn.
 ## Gợi ý (không chặn)
 - Đặt tên, tách hàm, log thiếu `nodeId/term/lamport`, comment thừa, hiệu năng không ảnh hưởng demo.
 - Docs (`docs/`, `report/`) chưa cập nhật theo thay đổi thiết kế.
+
+## Cách viết một lỗi (comment inline)
+
+Người nhận phải hiểu được **vì sao** sai và **tự sửa** được, không chỉ biết "chỗ này sai".
+
+````markdown
+**🔴 Must-fix — votedFor chưa fsync trước khi trả lời** (checklist #1, FR-M3-02)
+
+**Vấn đề:** `handleRequestVote` gán `this.votedFor = c` rồi trả `granted: true` ngay, còn `meta.save()` chạy sau và không được `await`.
+
+**Kịch bản gây sai:** term 5, node 3 bầu cho node 1 → trả lời → crash trước khi ghi đĩa → khởi động lại với `votedFor = null` → node 2 xin phiếu term 5 → node 3 bầu tiếp. Node 1 và node 2 cùng có 3/5 phiếu trong term 5 → **hai GM** (split-brain, P4).
+
+**Vì sao sai:** an toàn của bầu cử dựa vào "mỗi node một phiếu mỗi term"; phiếu chỉ còn giá trị qua crash nếu đã nằm trên đĩa (giả định A1, Ch9).
+
+**Cách sửa:**
+```suggestion
+    this.votedFor = args.candidateId;
+    await this.meta.save();          // fsync trước khi trả lời
+    this.timer.reset();
+    return { granted: true };
+```
+
+**Test nên thêm:** UT-M3-03 — mock `fs`, khẳng định `fsync` được gọi trước khi promise của reply resolve.
+````
+
+Mức độ: `🔴 Must-fix` (chặn merge), `🟡 Gợi ý` (không chặn). Mỗi comment chỉ một lỗi.
+
+## Comment tổng kết (một comment cho cả PR)
+
+```markdown
+❌ Cần sửa   (hoặc: ✅ OK — sẵn sàng merge)
+
+@tác-giả PR này làm <task, tóm tắt 1–2 câu>.
+
+| # | Mức | File:dòng | Lỗi | Hậu quả nếu không sửa |
+|---|---|---|---|---|
+| 1 | 🔴 | src/cluster/consensus.ts:88 | votedFor chưa fsync | 2 GM cùng term |
+| 2 | 🟡 | ... | ... | ... |
+
+**CI:** xanh / đỏ (nếu đỏ: nguyên nhân + cách sửa).
+
+**Thứ tự sửa đề xuất:** 1 → 2 → chạy `npm test`.
+
+**Đã kiểm:** checklist #1–8, 17–20 (các mục khác không liên quan PR này).
+```
