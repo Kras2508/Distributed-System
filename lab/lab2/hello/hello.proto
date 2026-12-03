@@ -1,0 +1,18 @@
+syntax = "proto3";  // Always define syntax version (proto3 is current standard)
+package tutorial;   // Creates a namespace - useful if your app has many .proto files
+
+service Greeter {
+  // Unary RPC: one request, one response
+  rpc SayHello (HelloRequest) returns (HelloReply) {}
+
+  // Server-streaming: one request, many responses
+  rpc LotsOfReplies (HelloRequest) returns (stream HelloReply) {}
+}
+
+message HelloRequest {
+  string name = 1;
+}
+
+message HelloReply {
+  string message = 1;
+}
