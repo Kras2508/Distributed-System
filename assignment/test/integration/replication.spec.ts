@@ -5,7 +5,7 @@ import { MetaStore, type FsOps as MetaFsOps } from '../../src/cluster/meta-store
 import { QuorumTracker } from '../../src/cluster/quorum-tracker';
 import { LogStore, type FsOps as LogFsOps } from '../../src/replication/log-store';
 import { ReplicationService } from '../../src/replication/replication.service';
-import type { LogEntry, RoleInfo } from '../../src/shared/ports/action-log.port';
+import { NotLeaderError, type LogEntry, type ProposeResult, type RoleInfo } from '../../src/shared/ports/action-log.port';
 import type { LogicalClock } from '../../src/shared/ports/clock.port';
 import type {
   AppendEntriesArgs,
@@ -220,6 +220,7 @@ async function createReplicationCluster(seed: number) {
   };
 
   return {
+    network,
     nodes,
     liveNodes,
     liveGms,
@@ -355,6 +356,261 @@ describe('Cluster Replication Integration Tests (CT-02)', () => {
       expect(node.replication.lastApplied()).toBeGreaterThanOrEqual(expectedCommit);
       expect(node.log.slice(1, expectedCommit)).toEqual(committedSnapshot);
       expect(node.applied.slice(0, expectedCommit)).toEqual(committedSnapshot);
+    }
+
+    await cluster.stopAll();
+  });
+
+  it('CT-04-01 handles 2-3 partition: minority GM stops committing and rejects propose, majority elects new GM, heal converges all 5 logs', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(10_000);
+
+    const cluster = await createReplicationCluster(404);
+    await cluster.startAll();
+
+    let ready = false;
+    for (let elapsed = 0; elapsed < 5000; elapsed += 100) {
+      await jest.advanceTimersByTimeAsync(100);
+      cluster.assertInvariants();
+      if (cluster.isLiveConvergedAndReady()) {
+        ready = true;
+        break;
+      }
+    }
+    expect(ready).toBe(true);
+
+    const oldGm = cluster.liveGms()[0];
+    const oldTerm = oldGm.consensus.currentTerm();
+
+    const initP1 = oldGm.replication.propose({
+      type: 'CastVote',
+      requestId: 'ct04-init-1',
+      clientId: 'c1',
+      clientSeq: 1,
+      payload: { targetId: 'p1' },
+    });
+    const initP2 = oldGm.replication.propose({
+      type: 'CastVote',
+      requestId: 'ct04-init-2',
+      clientId: 'c1',
+      clientSeq: 2,
+      payload: { targetId: 'p2' },
+    });
+    await jest.advanceTimersByTimeAsync(400);
+    await Promise.all([initP1, initP2]);
+    cluster.assertInvariants();
+
+    const prePartitionCommit = oldGm.replication.commitOffset();
+    expect(prePartitionCommit).toBeGreaterThanOrEqual(3);
+
+    // Partition into minority [oldGm, minorityPeer] vs majority (remaining 3 nodes).
+    const minorityPeer = cluster.nodes.find((n) => n.id !== oldGm.id)!;
+    const majorityNodes = cluster.nodes.filter((n) => n.id !== oldGm.id && n.id !== minorityPeer.id);
+    const majorityIds = majorityNodes.map((n) => n.id);
+    cluster.network.partition([[oldGm.id, minorityPeer.id], majorityIds]);
+
+    // Propose on minority GM before check-quorum triggers: must NOT commit and must reject on step-down.
+    let minorityErr: unknown = null;
+    const minorityProp = oldGm.replication
+      .propose({
+        type: 'CastVote',
+        requestId: 'ct04-minority-uncommitted',
+        clientId: 'c1',
+        clientSeq: 3,
+        payload: { targetId: 'p99' },
+      })
+      .catch((err: unknown) => {
+        minorityErr = err;
+        return null;
+      });
+
+    let newGm: TestNode | undefined;
+    for (let elapsed = 0; elapsed < 8000; elapsed += 100) {
+      await jest.advanceTimersByTimeAsync(100);
+      cluster.assertInvariants();
+      const majReadyGm = majorityNodes.find((n) => n.consensus.roleInfo().role === 'GM' && n.consensus.roleInfo().ready);
+      const oldSteppedDown = oldGm.consensus.roleInfo().role !== 'GM';
+      if (majReadyGm && oldSteppedDown) {
+        newGm = majReadyGm;
+        break;
+      }
+    }
+
+    await minorityProp;
+    expect(minorityErr).toBeInstanceOf(NotLeaderError);
+    expect(oldGm.replication.commitOffset()).toBe(prePartitionCommit);
+    expect(minorityPeer.replication.commitOffset()).toBe(prePartitionCommit);
+    await expect(
+      oldGm.replication.propose({
+        type: 'CastVote',
+        requestId: 'ct04-after-stepdown',
+        clientId: 'c1',
+        clientSeq: 4,
+        payload: { targetId: 'p98' },
+      }),
+    ).rejects.toBeInstanceOf(NotLeaderError);
+
+    expect(newGm).toBeDefined();
+    expect(newGm!.consensus.currentTerm()).toBeGreaterThan(oldTerm);
+
+    // Commit new entries on majority GM (overwriting the uncommitted offset on oldGm after heal).
+    const majP1 = newGm!.replication.propose({
+      type: 'CastVote',
+      requestId: 'ct04-maj-1',
+      clientId: 'c2',
+      clientSeq: 1,
+      payload: { targetId: 'p3' },
+    });
+    const majP2 = newGm!.replication.propose({
+      type: 'CastVote',
+      requestId: 'ct04-maj-2',
+      clientId: 'c2',
+      clientSeq: 2,
+      payload: { targetId: 'p4' },
+    });
+    await jest.advanceTimersByTimeAsync(400);
+    const [r1, r2] = await Promise.all([majP1, majP2]);
+    expect(r1.offset).toBeGreaterThan(prePartitionCommit);
+    expect(r2.offset).toBe(r1.offset + 1);
+    expect(oldGm.replication.commitOffset()).toBe(prePartitionCommit);
+
+    // Heal partition and verify all 5 nodes converge to identical committed logs.
+    cluster.network.heal();
+    const targetCommit = newGm!.replication.commitOffset();
+    let healed = false;
+    for (let elapsed = 0; elapsed < 5000; elapsed += 100) {
+      await jest.advanceTimersByTimeAsync(100);
+      cluster.assertInvariants();
+      const allCaughtUp = cluster.nodes.every(
+        (n) =>
+          n.consensus.currentTerm() === newGm!.consensus.currentTerm() &&
+          n.replication.commitOffset() === targetCommit &&
+          n.replication.lastApplied() === targetCommit,
+      );
+      if (allCaughtUp) {
+        healed = true;
+        break;
+      }
+    }
+
+    expect(healed).toBe(true);
+    expect(oldGm.consensus.roleInfo().role).toBe('BACKUP');
+    expect(oldGm.consensus.roleInfo().leaderId).toBe(newGm!.id);
+
+    const expectedLog = newGm!.log.slice(1, targetCommit);
+    for (const node of cluster.nodes) {
+      expect(node.log.slice(1, targetCommit)).toEqual(expectedLog);
+      expect(node.applied.slice(0, targetCommit)).toEqual(expectedLog);
+      expect(node.log.slice(1).some((e) => e.requestId === 'ct04-minority-uncommitted')).toBe(false);
+    }
+
+    await cluster.stopAll();
+  });
+
+  it('CT-06-01 commits all 500 proposals under 30% random packet drop with identical logs across all 5 nodes', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(10_000);
+
+    const cluster = await createReplicationCluster(606);
+    await cluster.startAll();
+
+    let ready = false;
+    for (let elapsed = 0; elapsed < 5000; elapsed += 100) {
+      await jest.advanceTimersByTimeAsync(100);
+      cluster.assertInvariants();
+      if (cluster.isLiveConvergedAndReady()) {
+        ready = true;
+        break;
+      }
+    }
+    expect(ready).toBe(true);
+
+    cluster.network.setDrop(30);
+
+    const totalProposals = 500;
+    const acked: Array<{ index: number; requestId: string; result: ProposeResult }> = [];
+    let nextIdx = 0;
+
+    const waitFakeMs = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+    const runWorker = async () => {
+      while (true) {
+        const idx = nextIdx++;
+        if (idx >= totalProposals) return;
+        const requestId = `ct06-${idx + 1}`;
+        const clientId = `client-${idx % 10}`;
+        const clientSeq = Math.floor(idx / 10) + 1;
+        while (true) {
+          const gm = cluster.liveGms().find((g) => g.consensus.roleInfo().ready);
+          if (!gm) {
+            await waitFakeMs(100);
+            continue;
+          }
+          try {
+            const result = await gm.replication.propose({
+              type: 'CastVote',
+              requestId,
+              clientId,
+              clientSeq,
+              payload: { targetId: `p-${idx + 1}` },
+            });
+            acked.push({ index: idx, requestId, result });
+            break;
+          } catch (err) {
+            if (err instanceof NotLeaderError) {
+              await waitFakeMs(100);
+              continue;
+            }
+            throw err;
+          }
+        }
+      }
+    };
+
+    let done = false;
+    const workersPromise = Promise.all(Array.from({ length: 25 }, () => runWorker())).then(() => {
+      done = true;
+    });
+
+    for (let elapsed = 0; elapsed < 120_000 && !done; elapsed += 100) {
+      await jest.advanceTimersByTimeAsync(100);
+      if (elapsed % 1000 === 0) {
+        cluster.assertInvariants();
+      }
+    }
+    await workersPromise;
+    cluster.assertInvariants();
+
+    expect(acked).toHaveLength(totalProposals);
+    const maxAckedOffset = Math.max(...acked.map((a) => a.result.offset));
+
+    // Wait for all 5 nodes to catch up to maxAckedOffset under 30% packet drop.
+    let converged = false;
+    for (let elapsed = 0; elapsed < 15_000; elapsed += 100) {
+      await jest.advanceTimersByTimeAsync(100);
+      if (cluster.nodes.every((n) => n.replication.commitOffset() >= maxAckedOffset && n.replication.lastApplied() >= maxAckedOffset)) {
+        converged = true;
+        break;
+      }
+    }
+    cluster.assertInvariants();
+    expect(converged).toBe(true);
+
+    const minCommit = Math.min(...cluster.nodes.map((n) => n.replication.commitOffset()));
+    expect(minCommit).toBeGreaterThanOrEqual(maxAckedOffset);
+
+    const refLog = cluster.nodes[0].log.slice(1, minCommit);
+    for (const node of cluster.nodes) {
+      expect(node.log.slice(1, minCommit)).toEqual(refLog);
+      expect(node.applied.slice(0, minCommit)).toEqual(refLog);
+    }
+
+    for (const item of acked) {
+      for (const node of cluster.nodes) {
+        const entry = node.log.get(item.result.offset);
+        expect(entry?.requestId).toBe(item.requestId);
+        expect(entry?.term).toBe(item.result.term);
+      }
     }
 
     await cluster.stopAll();

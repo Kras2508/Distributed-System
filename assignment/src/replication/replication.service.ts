@@ -2,14 +2,9 @@ import type { ClusterConfig } from '../cluster/cluster-config';
 import type { ConsensusModule } from '../cluster/consensus';
 import type { MetaStore } from '../cluster/meta-store';
 import type { QuorumTracker } from '../cluster/quorum-tracker';
-import type { LogEntry, RoleInfo } from '../shared/ports/action-log.port';
+import { NotLeaderError, type LogEntry, type ProposedEntry, type ProposeResult, type RoleInfo } from '../shared/ports/action-log.port';
 import type { AppendEntriesArgs, AppendEntriesReply, NodeId } from '../shared/types/envelope';
-import {
-  computeBacktrackNextOffset,
-  computeNewCommitOffset,
-  findConflictPlan,
-  findFirstOffsetOfTerm,
-} from './log-matcher';
+import { ProposalWaiterQueue, computeBacktrackNextOffset, computeNewCommitOffset, findConflictPlan, findFirstOffsetOfTerm } from './log-matcher';
 import type { LogStore } from './log-store';
 
 /** Maximum number of log entries sent in a single `AppendEntries` RPC. */
@@ -49,6 +44,8 @@ export class ReplicationService {
   private readonly nextOffset = new Map<NodeId, number>();
   private readonly matchOffset = new Map<NodeId, number>();
   private readonly inFlightPeers = new Set<NodeId>();
+  private readonly retryTimers = new Map<NodeId, ReturnType<typeof setTimeout>>();
+  private readonly waiterQueue = new ProposalWaiterQueue();
   private readonly commitListeners: Array<(entry: LogEntry) => void> = [];
   private commitOffsetValue: number;
   private lastAppliedValue = 0;
@@ -86,24 +83,38 @@ export class ReplicationService {
     if (current.role === 'GM') this.onRoleChanged(current);
   }
 
-  /** Stops heartbeat timers and clears active GM replication state. */
+  /** Stops heartbeat/retry timers, rejects pending proposals, and clears active GM state. */
   stop(): void {
     this.running = false;
-    this.clearHeartbeat();
-    this.activeLeaderTerm = null;
-    this.noOpOffset = null;
+    this.resetLeaderState(this.consensus.roleInfo().leaderId);
+  }
+
+  /** Proposes a client entry on a ready GM and resolves once committed to a quorum. */
+  async propose(entry: ProposedEntry): Promise<ProposeResult> {
+    const info = this.consensus.roleInfo();
+    if (!this.running || info.role !== 'GM') throw new NotLeaderError(info.leaderId, 'NOT_LEADER');
+    if (!info.ready) throw new NotLeaderError(info.leaderId, 'NOT_READY');
+    const waiter = await this.runLogOp(async () => {
+      if (!this.isLeaderInTerm(info.term)) throw new NotLeaderError(this.consensus.roleInfo().leaderId, 'NOT_LEADER');
+      const fullEntry: LogEntry = { ...entry, term: info.term, offset: this.log.lastOffset() + 1 };
+      await this.log.append([fullEntry]);
+      if (!this.isLeaderInTerm(info.term)) throw new NotLeaderError(this.consensus.roleInfo().leaderId, 'NOT_LEADER');
+      const promise = new Promise<ProposeResult>((resolve, reject) => {
+        this.waiterQueue.add({ offset: fullEntry.offset, term: fullEntry.term, resolve, reject });
+      });
+      await this.advanceCommit(info.term);
+      return { promise };
+    });
+    void this.replicateNow();
+    return waiter.promise;
   }
 
   /** Handles an incoming `AppendEntries` RPC serialized via `logMutex` (protocol §8.1). */
   handleAppendEntries(term: number, args: AppendEntriesArgs): Promise<AppendEntriesReply> {
     return this.runLogOp(async () => {
       if (term < this.consensus.currentTerm()) return { success: false, lastOffset: this.log.lastOffset() };
-      if (!(await this.consensus.acknowledgeLeader(args.leaderId, term))) {
-        return { success: false, lastOffset: this.log.lastOffset() };
-      }
-      if (args.prevOffset > this.log.lastOffset()) {
-        return { success: false, lastOffset: this.log.lastOffset(), conflictOffset: this.log.lastOffset() + 1 };
-      }
+      if (!(await this.consensus.acknowledgeLeader(args.leaderId, term))) return { success: false, lastOffset: this.log.lastOffset() };
+      if (args.prevOffset > this.log.lastOffset()) return { success: false, lastOffset: this.log.lastOffset(), conflictOffset: this.log.lastOffset() + 1 };
       if (args.prevOffset > 0 && this.log.termAt(args.prevOffset) !== args.prevTerm) {
         const conflictTerm = this.log.termAt(args.prevOffset);
         const conflictOffset = findFirstOffsetOfTerm(this.log, args.prevOffset, conflictTerm);
@@ -146,28 +157,21 @@ export class ReplicationService {
 
   /** Returns a snapshot of per-peer `nextOffset` and `matchOffset` tracked by the GM. */
   peerProgress(): ReadonlyMap<NodeId, { nextOffset: number; matchOffset: number }> {
-    const snapshot = new Map<NodeId, { nextOffset: number; matchOffset: number }>();
-    for (const peer of this.config.peers) {
-      snapshot.set(peer.id, {
-        nextOffset: this.nextOffset.get(peer.id) ?? this.log.lastOffset() + 1,
-        matchOffset: this.matchOffset.get(peer.id) ?? 0,
-      });
-    }
-    return snapshot;
+    return new Map(this.config.peers.map((p) => [
+      p.id,
+      { nextOffset: this.nextOffset.get(p.id) ?? this.log.lastOffset() + 1, matchOffset: this.matchOffset.get(p.id) ?? 0 },
+    ]));
   }
 
   private onRoleChanged(info: RoleInfo): void {
     if (!this.running) return;
     if (info.role !== 'GM') {
-      this.clearHeartbeat();
-      this.activeLeaderTerm = null;
-      this.noOpOffset = null;
+      this.resetLeaderState(info.leaderId);
       return;
     }
     if (this.activeLeaderTerm === info.term) return;
-    this.clearHeartbeat();
+    this.resetLeaderState(info.leaderId);
     this.activeLeaderTerm = info.term;
-    this.noOpOffset = null;
     const initNext = this.log.lastOffset() + 1;
     for (const peer of this.config.peers) {
       this.nextOffset.set(peer.id, initNext);
@@ -190,25 +194,18 @@ export class ReplicationService {
     const leaderTerm = this.activeLeaderTerm;
     if (leaderTerm === null || !this.isLeaderInTerm(leaderTerm)) return;
     this.inFlightPeers.add(peerId);
+    this.clearRetryTimer(peerId);
     try {
       const next = this.nextOffset.get(peerId) ?? this.log.lastOffset() + 1;
       const prevOffset = Math.max(0, next - 1);
       // LogStore.slice(from, to) is inclusive on both ends (docs/04).
       const entries = this.log.slice(next, next + MAX_BATCH_ENTRIES - 1);
       const args: AppendEntriesArgs = {
-        leaderId: this.config.self.id,
-        prevTerm: this.log.termAt(prevOffset),
-        prevOffset,
-        entries,
-        commitOffset: this.commitOffsetValue,
+        leaderId: this.config.self.id, prevTerm: this.log.termAt(prevOffset), prevOffset, entries, commitOffset: this.commitOffsetValue,
       };
       const res = await this.replicationStub.appendEntries(peerId, args);
-      // Over RpcClient the TermGate has already raised the term before the reply resolves; this covers
-      // other stubs. applyHigherTerm only ever raises, so the extra call cannot rewind the term.
-      if (res.term > this.consensus.currentTerm()) {
-        await this.consensus.onHigherTerm(res.term);
-        return;
-      }
+      // TermGate already raised the term over RpcClient; this covers other stubs (applyHigherTerm never rewinds).
+      if (res.term > this.consensus.currentTerm()) { await this.consensus.onHigherTerm(res.term); return; }
       if (!this.isLeaderInTerm(leaderTerm) || res.term !== leaderTerm) return;
       this.quorumTracker?.recordHeard(peerId);
       if (res.reply.success) {
@@ -217,7 +214,9 @@ export class ReplicationService {
         this.nextOffset.set(peerId, acked + 1);
         await this.runLogOp(() => this.advanceCommit(leaderTerm));
       } else {
-        this.nextOffset.set(peerId, computeBacktrackNextOffset(this.log, next, res.reply));
+        const nextAfter = computeBacktrackNextOffset(this.log, next, res.reply);
+        this.nextOffset.set(peerId, nextAfter);
+        if (nextAfter < next && this.isLeaderInTerm(leaderTerm)) this.scheduleRetry(peerId, leaderTerm);
       }
     } catch {
       // Transient transport/timeout failures are retried on the next heartbeat.
@@ -228,18 +227,15 @@ export class ReplicationService {
 
   private async advanceCommit(leaderTerm: number): Promise<void> {
     if (!this.isLeaderInTerm(leaderTerm)) return;
-    const newCommit = computeNewCommitOffset(
-      this.log, this.commitOffsetValue, leaderTerm, this.matchOffset.values(), this.config.quorum(),
-    );
+    const newCommit = computeNewCommitOffset(this.log, this.commitOffsetValue, leaderTerm, this.matchOffset.values(), this.config.quorum());
     if (newCommit > this.commitOffsetValue) {
       this.commitOffsetValue = newCommit;
       await this.meta.save({ commitOffset: this.commitOffsetValue });
       if (!this.isLeaderInTerm(leaderTerm)) return;
       this.applyCommitted();
+      this.waiterQueue.resolveCommitted(this.commitOffsetValue, this.log);
     }
-    if (this.noOpOffset !== null && this.commitOffsetValue >= this.noOpOffset) {
-      this.consensus.setReady(true);
-    }
+    if (this.noOpOffset !== null && this.commitOffsetValue >= this.noOpOffset) this.consensus.setReady(true);
   }
 
   private applyCommitted(): void {
@@ -260,15 +256,35 @@ export class ReplicationService {
 
   private startHeartbeat(): void {
     this.clearHeartbeat();
-    if (!this.running || this.activeLeaderTerm === null) return;
-    this.heartbeatHandle = this.scheduler.setInterval(() => void this.replicateNow(), this.config.heartbeatMs);
+    if (this.running && this.activeLeaderTerm !== null) {
+      this.heartbeatHandle = this.scheduler.setInterval(() => void this.replicateNow(), this.config.heartbeatMs);
+    }
   }
 
   private clearHeartbeat(): void {
-    if (this.heartbeatHandle !== null) {
-      this.scheduler.clearInterval(this.heartbeatHandle);
-      this.heartbeatHandle = null;
-    }
+    if (this.heartbeatHandle !== null) { this.scheduler.clearInterval(this.heartbeatHandle); this.heartbeatHandle = null; }
+  }
+
+  private scheduleRetry(peerId: NodeId, leaderTerm: number): void {
+    this.clearRetryTimer(peerId);
+    this.retryTimers.set(peerId, globalThis.setTimeout(() => {
+      this.retryTimers.delete(peerId);
+      if (this.isLeaderInTerm(leaderTerm)) void this.replicateToPeer(peerId);
+    }, 0));
+  }
+
+  private clearRetryTimer(peerId: NodeId): void {
+    const handle = this.retryTimers.get(peerId);
+    if (handle !== undefined) { globalThis.clearTimeout(handle); this.retryTimers.delete(peerId); }
+  }
+
+  private resetLeaderState(leaderId: NodeId | null): void {
+    this.clearHeartbeat();
+    for (const handle of this.retryTimers.values()) globalThis.clearTimeout(handle);
+    this.retryTimers.clear();
+    this.activeLeaderTerm = null;
+    this.noOpOffset = null;
+    this.waiterQueue.rejectAll(leaderId, 'NOT_LEADER');
   }
 
   private runLogOp<T>(fn: () => Promise<T>): Promise<T> {
