@@ -1,0 +1,302 @@
+import * as fsPromises from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { SnapshotData } from '../../../src/shared/ports/hooks.port';
+import {
+  SnapshotStore,
+  type SnapshotFsOps,
+  canonicalJson,
+  computeStateHash,
+} from '../../../src/replication/snapshot-store';
+
+describe('UT-M4-04 SnapshotStore', () => {
+  const tempDirs: string[] = [];
+
+  async function makeTempDir(): Promise<string> {
+    const dir = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'wolfnet-snapshot-'));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  afterEach(async () => {
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop();
+      if (dir) {
+        await fsPromises.rm(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('UT-M4-04 canonicalJson and computeStateHash are deterministic across key, Map, and Set ordering', () => {
+    const stateA = {
+      round: 2,
+      phase: 'NIGHT',
+      players: new Map([
+        ['p2', { alive: true, role: 'WOLF' }],
+        ['p1', { role: 'SEER', alive: true }],
+      ]),
+      tags: new Set(['beta', 'alpha']),
+      meta: { z: 1, a: [true, null, 'ok', undefined], omitted: undefined },
+    };
+    const stateB = {
+      meta: { a: [true, null, 'ok', undefined], z: 1 },
+      tags: new Set(['alpha', 'beta']),
+      players: new Map([
+        ['p1', { alive: true, role: 'SEER' }],
+        ['p2', { role: 'WOLF', alive: true }],
+      ]),
+      phase: 'NIGHT',
+      round: 2,
+    };
+
+    expect(canonicalJson(stateA)).toBe(canonicalJson(stateB));
+    expect(computeStateHash(stateA)).toBe(computeStateHash(stateB));
+    expect(canonicalJson(new Map([[2, 'two'], [10, 'ten']]))).toBe('[[10,"ten"],[2,"two"]]');
+    expect(canonicalJson(new Map([[10, 'ten'], [2, 'two']]))).toBe('[[10,"ten"],[2,"two"]]');
+    expect(canonicalJson(new Date('2026-01-02T03:04:05.000Z'))).toBe('"2026-01-02T03:04:05.000Z"');
+    expect(canonicalJson(Number.NaN)).toBe('null');
+    expect(canonicalJson(123n)).toBe('"123"');
+  });
+
+  it('UT-M4-04 save and load round-trip preserves offset, term, state, and stateHash', async () => {
+    const dir = await makeTempDir();
+    const store = new SnapshotStore(dir);
+    const state = {
+      gameId: 'g-1',
+      phase: 'DAY',
+      round: 3,
+      players: [
+        { id: 'p1', alive: true },
+        { id: 'p2', alive: false },
+      ],
+    };
+    const snapshot: SnapshotData = {
+      lastIncludedOffset: 42,
+      lastIncludedTerm: 5,
+      state,
+      stateHash: computeStateHash(state),
+    };
+
+    await store.save(snapshot);
+    const loaded = await store.load();
+
+    expect(loaded).toEqual(snapshot);
+
+    // Overwriting with a newer snapshot succeeds and returns the latest snapshot.
+    const nextState = { ...state, round: 4, phase: 'NIGHT' };
+    const nextSnapshot: SnapshotData = {
+      lastIncludedOffset: 60,
+      lastIncludedTerm: 6,
+      state: nextState,
+      stateHash: computeStateHash(nextState),
+    };
+    await store.save(nextSnapshot);
+    expect(await store.load()).toEqual(nextSnapshot);
+  });
+
+  it('UT-M4-04 load returns null when state is tampered or stateHash does not match', async () => {
+    const dir = await makeTempDir();
+    const store = new SnapshotStore(dir);
+    const state = { round: 1, alive: ['p1', 'p2'] };
+    const snapshot: SnapshotData = {
+      lastIncludedOffset: 10,
+      lastIncludedTerm: 2,
+      state,
+      stateHash: computeStateHash(state),
+    };
+    await store.save(snapshot);
+
+    const snapshotPath = path.join(dir, 'snapshot.json');
+    const saved = JSON.parse(await fsPromises.readFile(snapshotPath, 'utf8')) as SnapshotData;
+    saved.state = { round: 1, alive: ['p1'] };
+    await fsPromises.writeFile(snapshotPath, JSON.stringify(saved), 'utf8');
+
+    expect(await store.load()).toBeNull();
+
+    // Also test wrong hash with untampered state and custom verifyHash hook.
+    await fsPromises.writeFile(
+      snapshotPath,
+      JSON.stringify({ ...snapshot, stateHash: 'deadbeef' }),
+      'utf8',
+    );
+    expect(await store.load()).toBeNull();
+
+    const customStore = new SnapshotStore(dir, { verifyHash: () => false });
+    await customStore.save(snapshot);
+    expect(await customStore.load()).toBeNull();
+  });
+
+  it('UT-M4-04 load returns null when snapshot file is missing, corrupt JSON, or invalid schema', async () => {
+    const dir = await makeTempDir();
+    const store = new SnapshotStore(dir);
+    const snapshotPath = path.join(dir, 'snapshot.json');
+
+    expect(await store.load()).toBeNull();
+
+    await fsPromises.writeFile(snapshotPath, '{not valid json', 'utf8');
+    expect(await store.load()).toBeNull();
+
+    const invalidSchemas: unknown[] = [
+      null,
+      [],
+      { lastIncludedOffset: -1, lastIncludedTerm: 1, state: {}, stateHash: 'abc' },
+      { lastIncludedOffset: 1, lastIncludedTerm: -2, state: {}, stateHash: 'abc' },
+      { lastIncludedOffset: 1.5, lastIncludedTerm: 1, state: {}, stateHash: 'abc' },
+      { lastIncludedOffset: 1, lastIncludedTerm: 1, state: {}, stateHash: '' },
+      { lastIncludedOffset: 1, lastIncludedTerm: 1, stateHash: 'abc' },
+    ];
+    for (const candidate of invalidSchemas) {
+      await fsPromises.writeFile(snapshotPath, JSON.stringify(candidate), 'utf8');
+      expect(await store.load()).toBeNull();
+    }
+  });
+
+  it('UT-M4-04 load ignores leftover snapshot.json.tmp even if it contains valid or corrupt data', async () => {
+    const dir = await makeTempDir();
+    const store = new SnapshotStore(dir);
+    const tmpPath = path.join(dir, 'snapshot.json.tmp');
+
+    const tmpState = { round: 99 };
+    const validTmpSnapshot: SnapshotData = {
+      lastIncludedOffset: 99,
+      lastIncludedTerm: 9,
+      state: tmpState,
+      stateHash: computeStateHash(tmpState),
+    };
+    await fsPromises.writeFile(tmpPath, JSON.stringify(validTmpSnapshot), 'utf8');
+
+    // Without snapshot.json, load must ignore snapshot.json.tmp and return null.
+    expect(await store.load()).toBeNull();
+
+    // With a valid snapshot.json and a corrupt snapshot.json.tmp, load must still read snapshot.json.
+    const realState = { round: 5 };
+    const realSnapshot: SnapshotData = {
+      lastIncludedOffset: 25,
+      lastIncludedTerm: 3,
+      state: realState,
+      stateHash: computeStateHash(realState),
+    };
+    await store.save(realSnapshot);
+    await fsPromises.writeFile(tmpPath, '{corrupt tmp', 'utf8');
+
+    expect(await store.load()).toEqual(realSnapshot);
+  });
+
+  it('UT-M4-04 save executes open(tmp) -> write -> sync -> close -> rename -> fsyncDir in order', async () => {
+    const dir = '/virtual/node-1';
+    const events: string[] = [];
+    const files = new Map<string, string>();
+    let writtenTmp = '';
+
+    const mockFs: SnapshotFsOps = {
+      async open(filePath, flags) {
+        events.push(`open:${path.basename(filePath)}:${flags}`);
+        return {
+          async write(data) {
+            events.push('write');
+            writtenTmp = data;
+          },
+          async sync() {
+            events.push('sync');
+          },
+          async close() {
+            events.push('close');
+          },
+        };
+      },
+      async rename(oldPath, newPath) {
+        events.push(`rename:${path.basename(oldPath)}->${path.basename(newPath)}`);
+        files.set(newPath, writtenTmp);
+      },
+      async readFile(filePath) {
+        const content = files.get(filePath);
+        if (content === undefined) {
+          const err = new Error('ENOENT') as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          throw err;
+        }
+        return content;
+      },
+      async fsyncDir(dirPath) {
+        events.push(`fsyncDir:${dirPath}`);
+      },
+    };
+
+    const store = new SnapshotStore(dir, { fs: mockFs });
+    const state = { round: 2 };
+    const snapshot: SnapshotData = {
+      lastIncludedOffset: 12,
+      lastIncludedTerm: 4,
+      state,
+      stateHash: computeStateHash(state),
+    };
+
+    await store.save(snapshot);
+
+    expect(events).toEqual([
+      'open:snapshot.json.tmp:w',
+      'write',
+      'sync',
+      'close',
+      'rename:snapshot.json.tmp->snapshot.json',
+      `fsyncDir:${dir}`,
+    ]);
+    expect(await store.load()).toEqual(snapshot);
+  });
+
+  it('UT-M4-04 save closes temp handle on sync failure and validates inputs', async () => {
+    const events: string[] = [];
+    const failingFs: SnapshotFsOps = {
+      async open() {
+        events.push('open');
+        return {
+          async write() {
+            events.push('write');
+          },
+          async sync() {
+            events.push('sync');
+            throw new Error('disk full');
+          },
+          async close() {
+            events.push('close');
+          },
+        };
+      },
+      async rename() {
+        events.push('rename');
+      },
+      async readFile() {
+        const err = new Error('EACCES') as NodeJS.ErrnoException;
+        err.code = 'EACCES';
+        throw err;
+      },
+      async fsyncDir() {
+        events.push('fsyncDir');
+      },
+    };
+
+    const store = new SnapshotStore('/virtual/node-2', { fs: failingFs });
+    const validState = { ok: true };
+    const validHash = computeStateHash(validState);
+
+    await expect(
+      store.save({ lastIncludedOffset: -1, lastIncludedTerm: 0, state: validState, stateHash: validHash }),
+    ).rejects.toThrow();
+    await expect(
+      store.save({ lastIncludedOffset: 0, lastIncludedTerm: -1, state: validState, stateHash: validHash }),
+    ).rejects.toThrow();
+    await expect(
+      store.save({ lastIncludedOffset: 0, lastIncludedTerm: 0, state: validState, stateHash: '   ' }),
+    ).rejects.toThrow();
+    await expect(
+      store.save({ lastIncludedOffset: 0, lastIncludedTerm: 0, state: undefined, stateHash: validHash }),
+    ).rejects.toThrow();
+
+    await expect(
+      store.save({ lastIncludedOffset: 1, lastIncludedTerm: 1, state: validState, stateHash: validHash }),
+    ).rejects.toThrow('disk full');
+    expect(events).toEqual(['open', 'write', 'sync', 'close']);
+
+    await expect(store.load()).rejects.toThrow('EACCES');
+  });
+});
