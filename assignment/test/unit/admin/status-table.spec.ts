@@ -1,0 +1,138 @@
+import {
+  StatusTable,
+  type NodeEndpoint,
+  type NodeStatusRow,
+  type StatusFetchFn,
+} from '../../../src/admin/status-table';
+import type { NodeStatus } from '../../../src/shared/types/status';
+
+function makeStatus(overrides: Partial<NodeStatus> & { nodeId: number }): NodeStatus {
+  return {
+    role: 'BACKUP',
+    term: 3,
+    leaderId: 1,
+    ready: true,
+    lastOffset: 12,
+    commitOffset: 12,
+    lastApplied: 12,
+    stateHash: 'abcdef1234567890deadbeef',
+    lamport: 20,
+    peers: [],
+    ...overrides,
+  };
+}
+
+describe('UT-M9-02 StatusTable', () => {
+  const table = new StatusTable();
+
+  it('UT-M9-02-01 renders 5 nodes sorted by nodeId with 8-char stateHash prefix and highlights GM with ANSI when color is enabled', () => {
+    const rows: NodeStatusRow[] = [
+      { nodeId: 5, status: makeStatus({ nodeId: 5, role: 'BACKUP', stateHash: '5555666677778888' }) },
+      { nodeId: 2, status: makeStatus({ nodeId: 2, role: 'BACKUP', stateHash: '2222333344445555' }) },
+      { nodeId: 1, status: makeStatus({ nodeId: 1, role: 'GM', leaderId: 1, stateHash: '1111222233334444' }) },
+      { nodeId: 4, status: makeStatus({ nodeId: 4, role: 'CANDIDATE', leaderId: null, stateHash: '' }) },
+      { nodeId: 3, status: makeStatus({ nodeId: 3, role: 'BACKUP', stateHash: '3333444455556666' }) },
+    ];
+
+    const colored = table.render(rows, { color: true });
+    const lines = colored.split('\n');
+
+    expect(lines).toHaveLength(7);
+    expect(lines[0]).toMatch(/NODE\s+ROLE\s+TERM\s+LEADER\s+COMMIT\s+APPLIED\s+HASH/);
+
+    // Verify input array was not mutated
+    expect(rows.map((r) => r.nodeId)).toEqual([5, 2, 1, 4, 3]);
+
+    // Verify nodeId ASC order and 8-char hash prefix
+    const dataLines = lines.slice(2);
+    expect(dataLines[0]).toContain('\x1b[32m');
+    expect(dataLines[0]).toContain('\x1b[0m');
+    expect(dataLines[0]).toContain('GM');
+    expect(dataLines[0]).toContain('11112222');
+    expect(dataLines[0]).not.toContain('1111222233334444');
+
+    expect(dataLines[1]).toMatch(/^2\s+BACKUP/);
+    expect(dataLines[1]).not.toContain('\x1b[');
+    expect(dataLines[2]).toMatch(/^3\s+BACKUP/);
+    expect(dataLines[3]).toMatch(/^4\s+CANDIDATE\s+3\s+-\s+12\s+12\s+-$/);
+    expect(dataLines[4]).toMatch(/^5\s+BACKUP/);
+
+    // Plain output when color: false
+    const plain = table.render(rows, { color: false });
+    expect(plain).not.toContain('\x1b[');
+    const plainData = plain.split('\n').slice(2);
+    expect(plainData[0]).toMatch(/^1\s+GM\s+3\s+1\s+12\s+12\s+11112222$/);
+
+    // Default opts behaves like color: true
+    expect(table.render(rows)).toBe(colored);
+  });
+
+  it('UT-M9-02-02 renders dead/down nodes cleanly without breaking column alignment', () => {
+    const rows: NodeStatusRow[] = [
+      { nodeId: 1, status: makeStatus({ nodeId: 1, role: 'GM', leaderId: 1 }) },
+      { nodeId: 2, status: null, error: 'HTTP 500\nInternal' },
+      { nodeId: 3, status: null },
+    ];
+
+    const output = table.render(rows, { color: false });
+    const lines = output.split('\n');
+
+    expect(lines).toHaveLength(5);
+    expect(lines[3]).toMatch(/^2\s+down\s+-\s+-\s+-\s+-\s+-\s+\(HTTP 500 Internal\)$/);
+    expect(lines[4]).toMatch(/^3\s+down\s+-\s+-\s+-\s+-\s+-$/);
+
+    // Every row has matching prefix width up to the HASH column end
+    const headerIdx = lines[0].indexOf('HASH');
+    expect(lines[2].slice(headerIdx, headerIdx + 8)).toBe('abcdef12');
+    expect(lines[3].slice(headerIdx, headerIdx + 1)).toBe('-');
+    expect(lines[4].slice(headerIdx, headerIdx + 1)).toBe('-');
+  });
+
+  it('UT-M9-02-03 fetchStatuses queries /status concurrently and handles 2xx, non-2xx, and rejections', async () => {
+    const endpoints: NodeEndpoint[] = [
+      { nodeId: 1, baseUrl: 'http://node1:4001/' },
+      { nodeId: 2, baseUrl: 'http://node2:4002' },
+      { nodeId: 3, baseUrl: 'http://node3:4003' },
+      { nodeId: 4, baseUrl: 'http://node4:4004' },
+      { nodeId: 5, baseUrl: 'http://node5:4005' },
+    ];
+
+    const calledUrls: string[] = [];
+    const s1 = makeStatus({ nodeId: 1, role: 'GM', leaderId: 1 });
+
+    const fetchFn: StatusFetchFn = async (url) => {
+      calledUrls.push(url);
+      if (url === 'http://node1:4001/status') {
+        return { ok: true, status: 200, json: async () => s1 };
+      }
+      if (url === 'http://node2:4002/status') {
+        return { ok: false, status: 500, json: async () => ({ error: 'boom' }) };
+      }
+      if (url === 'http://node3:4003/status') {
+        throw new Error('ECONNREFUSED');
+      }
+      if (url === 'http://node4:4004/status') {
+        return { ok: true, status: 200, json: async () => null };
+      }
+      throw 'network timeout';
+    };
+
+    const rows = await table.fetchStatuses(endpoints, fetchFn);
+
+    expect(calledUrls).toEqual([
+      'http://node1:4001/status',
+      'http://node2:4002/status',
+      'http://node3:4003/status',
+      'http://node4:4004/status',
+      'http://node5:4005/status',
+    ]);
+
+    expect(rows).toEqual([
+      { nodeId: 1, status: s1 },
+      { nodeId: 2, status: null, error: 'HTTP 500' },
+      { nodeId: 3, status: null, error: 'ECONNREFUSED' },
+      { nodeId: 4, status: null, error: 'Invalid status payload' },
+      { nodeId: 5, status: null, error: 'network timeout' },
+    ]);
+  });
+});
