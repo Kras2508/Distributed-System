@@ -1,0 +1,284 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {
+  StatusTable,
+  type NodeEndpoint,
+  type StatusFetchFn,
+} from '../../src/admin/status-table';
+
+interface RawClusterNode {
+  id: number;
+  host?: string;
+  adminPort: number;
+}
+
+interface RawClusterConfig {
+  nodes: RawClusterNode[];
+}
+
+export interface StatusRunOptions {
+  configPath?: string;
+  local?: boolean;
+  color?: boolean;
+  fetchFn?: StatusFetchFn;
+  write?: (s: string) => void;
+}
+
+export interface WatchRunOptions extends StatusRunOptions {
+  intervalMs?: number;
+  signal?: AbortSignal;
+}
+
+export type StatusCommand = 'status' | 'watch';
+
+interface ParsedStatusCliArgs {
+  command: StatusCommand;
+  configPath?: string;
+  local: boolean;
+  intervalMs?: number;
+  color: boolean;
+  help: boolean;
+}
+
+const ASSIGNMENT_ROOT = path.resolve(__dirname, '../..');
+const DEFAULT_INTERVAL_MS = 500;
+const CLEAR_SCREEN = '\x1b[2J\x1b[H';
+
+const defaultFetch: StatusFetchFn = (url: string) => fetch(url);
+
+export function writeCliOutput(output: string): void {
+  if (output.length > 0) {
+    process.stdout.write(output.endsWith('\n') ? output : `${output}\n`);
+  }
+}
+
+function resolveConfigPath(configPath?: string, local?: boolean): string {
+  const target = configPath ?? (local ? 'config/cluster.local.json' : 'config/cluster.json');
+  if (path.isAbsolute(target)) {
+    return target;
+  }
+  const fromCwd = path.resolve(process.cwd(), target);
+  if (fs.existsSync(fromCwd)) {
+    return fromCwd;
+  }
+  const fromAssignment = path.resolve(ASSIGNMENT_ROOT, target);
+  if (fs.existsSync(fromAssignment)) {
+    return fromAssignment;
+  }
+  return fromCwd;
+}
+
+/**
+ * Load node admin endpoints from a cluster configuration JSON file.
+ */
+export function loadNodeEndpoints(configPath?: string, local?: boolean): NodeEndpoint[] {
+  const resolved = resolveConfigPath(configPath, local);
+  const rawText = fs.readFileSync(resolved, 'utf8');
+  const parsed: unknown = JSON.parse(rawText);
+
+  if (
+    typeof parsed !== 'object' ||
+    parsed === null ||
+    !Array.isArray((parsed as RawClusterConfig).nodes)
+  ) {
+    throw new Error(`Invalid cluster config in ${resolved}: missing "nodes" array`);
+  }
+
+  return (parsed as RawClusterConfig).nodes.map((node, idx) => {
+    if (
+      typeof node !== 'object' ||
+      node === null ||
+      typeof node.id !== 'number' ||
+      !Number.isFinite(node.id) ||
+      typeof node.adminPort !== 'number' ||
+      !Number.isFinite(node.adminPort)
+    ) {
+      throw new Error(`Invalid node entry at index ${idx} in ${resolved}`);
+    }
+    const host = typeof node.host === 'string' && node.host.length > 0 ? node.host : '127.0.0.1';
+    return {
+      nodeId: node.id,
+      baseUrl: `http://${host}:${node.adminPort}`,
+    };
+  });
+}
+
+/**
+ * Fetch `/status` once across all configured nodes, render the status table, and write it.
+ */
+export async function runStatus(opts?: StatusRunOptions): Promise<string> {
+  const endpoints = loadNodeEndpoints(opts?.configPath, opts?.local);
+  const table = new StatusTable();
+  const rows = await table.fetchStatuses(endpoints, opts?.fetchFn ?? defaultFetch);
+  const output = table.render(rows, { color: opts?.color });
+  (opts?.write ?? writeCliOutput)(output);
+  return output;
+}
+
+/**
+ * Continuously refresh and render the cluster status table until aborted or interrupted.
+ */
+export async function runWatch(opts?: WatchRunOptions): Promise<void> {
+  const intervalMs = opts?.intervalMs ?? DEFAULT_INTERVAL_MS;
+  if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
+    throw new RangeError(`Invalid intervalMs: ${intervalMs}`);
+  }
+  if (opts?.signal?.aborted) {
+    return;
+  }
+
+  const endpoints = loadNodeEndpoints(opts?.configPath, opts?.local);
+  const fetchFn = opts?.fetchFn ?? defaultFetch;
+  const write = opts?.write ?? writeCliOutput;
+  const table = new StatusTable();
+
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let resolveStop!: () => void;
+  const stopPromise = new Promise<void>((resolve) => {
+    resolveStop = resolve;
+  });
+
+  const stop = (): void => {
+    if (stopped) return;
+    stopped = true;
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    opts?.signal?.removeEventListener('abort', stop);
+    process.off('SIGINT', stop);
+    resolveStop();
+  };
+
+  opts?.signal?.addEventListener('abort', stop, { once: true });
+  process.on('SIGINT', stop);
+
+  try {
+    while (!stopped) {
+      const rows = await Promise.race([
+        table.fetchStatuses(endpoints, fetchFn),
+        stopPromise.then(() => null),
+      ]);
+      if (stopped || rows === null) break;
+
+      const output = table.render(rows, { color: opts?.color });
+      write(`${CLEAR_SCREEN}${output}`);
+      if (stopped) break;
+
+      await Promise.race([
+        stopPromise,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            timer = undefined;
+            resolve();
+          }, intervalMs);
+        }),
+      ]);
+    }
+  } finally {
+    stop();
+  }
+}
+
+/** Read a `--flag value` or `--flag=value` CLI argument. */
+export function readCliFlagValue(argv: string[], index: number, flag: string): { value: string; nextIndex: number } {
+  const arg = argv[index];
+  const eqPrefix = `${flag}=`;
+  if (arg.startsWith(eqPrefix)) {
+    const value = arg.slice(eqPrefix.length);
+    if (!value) {
+      throw new Error(`Missing value for ${flag}`);
+    }
+    return { value, nextIndex: index };
+  }
+  const value = argv[index + 1];
+  if (value === undefined || value.startsWith('--')) {
+    throw new Error(`Missing value for ${flag}`);
+  }
+  return { value, nextIndex: index + 1 };
+}
+
+function parseStatusCliArgs(argv: string[]): ParsedStatusCliArgs {
+  let command: StatusCommand | undefined;
+  let configPath: string | undefined;
+  let local = false;
+  let intervalMs: number | undefined;
+  let color = true;
+  let help = false;
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--help' || arg === '-h') {
+      help = true;
+    } else if (arg === '--local') {
+      local = true;
+    } else if (arg === '--no-color') {
+      color = false;
+    } else if (arg === '--config' || arg.startsWith('--config=')) {
+      const parsed = readCliFlagValue(argv, i, '--config');
+      configPath = parsed.value;
+      i = parsed.nextIndex;
+    } else if (arg === '--interval' || arg.startsWith('--interval=')) {
+      const parsed = readCliFlagValue(argv, i, '--interval');
+      const ms = Number(parsed.value);
+      if (!Number.isFinite(ms) || ms <= 0) {
+        throw new Error(`Invalid --interval value: ${parsed.value}`);
+      }
+      intervalMs = ms;
+      i = parsed.nextIndex;
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown option: ${arg}`);
+    } else if ((arg === 'status' || arg === 'watch') && command === undefined) {
+      command = arg;
+    } else {
+      throw new Error(`Unexpected argument: ${arg}`);
+    }
+  }
+
+  return {
+    command: command ?? 'status',
+    configPath,
+    local,
+    intervalMs,
+    color,
+    help,
+  };
+}
+
+function printUsage(): void {
+  process.stdout.write(
+    'Usage: ts-node scripts/admin/status.ts [status|watch] [--config <path>] [--local] [--interval <ms>] [--no-color]\n',
+  );
+}
+
+async function main(): Promise<void> {
+  const args = parseStatusCliArgs(process.argv.slice(2));
+  if (args.help) {
+    printUsage();
+    return;
+  }
+
+  if (args.command === 'watch') {
+    await runWatch({
+      configPath: args.configPath,
+      local: args.local,
+      intervalMs: args.intervalMs,
+      color: args.color,
+    });
+  } else {
+    await runStatus({
+      configPath: args.configPath,
+      local: args.local,
+      color: args.color,
+    });
+  }
+}
+
+if (require.main === module) {
+  main().catch((err: unknown) => {
+    const message = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`${message}\n`);
+    process.exitCode = 1;
+  });
+}
