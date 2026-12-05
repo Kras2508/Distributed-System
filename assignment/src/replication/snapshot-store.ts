@@ -122,19 +122,47 @@ function isValidSnapshotData(value: unknown): value is SnapshotData {
   );
 }
 
+/** Ensures `value` is plain JSON-compatible data without cycles or lossy runtime types. */
+export function assertJsonSerializableState(value: unknown, seen: Set<object> = new Set()): void {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new Error('Invalid snapshot state: non-finite number is not JSON-serializable');
+    return;
+  }
+  if (typeof value !== 'object') throw new Error(`Invalid snapshot state: ${typeof value} is not JSON-serializable`);
+  if (seen.has(value)) throw new Error('Invalid snapshot state: circular reference is not JSON-serializable');
+  if (value instanceof Map || value instanceof Set || value instanceof Date) {
+    throw new Error(`Invalid snapshot state: ${value.constructor.name} is not JSON-serializable`);
+  }
+  if (typeof (value as { toJSON?: unknown }).toJSON === 'function') {
+    throw new Error('Invalid snapshot state: object with toJSON() is not JSON-serializable');
+  }
+  const proto = Object.getPrototypeOf(value) as object | null;
+  if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) {
+    const name = (value as { constructor?: { name?: string } }).constructor?.name || 'non-plain object';
+    throw new Error(`Invalid snapshot state: ${name} is not JSON-serializable`);
+  }
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) assertJsonSerializableState(value[i], seen);
+    } else {
+      const record = value as Record<string, unknown>;
+      for (const key of Object.keys(record)) {
+        if (record[key] !== undefined) assertJsonSerializableState(record[key], seen);
+      }
+    }
+  } finally {
+    seen.delete(value);
+  }
+}
+
 function validateSnapshotForSave(snapshot: SnapshotData): void {
-  if (!isNonNegativeInt(snapshot.lastIncludedOffset)) {
-    throw new Error(`Invalid snapshot lastIncludedOffset: ${String(snapshot.lastIncludedOffset)}`);
-  }
-  if (!isNonNegativeInt(snapshot.lastIncludedTerm)) {
-    throw new Error(`Invalid snapshot lastIncludedTerm: ${String(snapshot.lastIncludedTerm)}`);
-  }
-  if (!isNonEmptyString(snapshot.stateHash)) {
-    throw new Error('Invalid snapshot stateHash: must be a non-empty string');
-  }
-  if (snapshot.state === undefined) {
-    throw new Error('Invalid snapshot state: must not be undefined');
-  }
+  if (!isNonNegativeInt(snapshot.lastIncludedOffset)) throw new Error(`Invalid snapshot lastIncludedOffset: ${String(snapshot.lastIncludedOffset)}`);
+  if (!isNonNegativeInt(snapshot.lastIncludedTerm)) throw new Error(`Invalid snapshot lastIncludedTerm: ${String(snapshot.lastIncludedTerm)}`);
+  if (!isNonEmptyString(snapshot.stateHash)) throw new Error('Invalid snapshot stateHash: must be a non-empty string');
+  if (snapshot.state === undefined) throw new Error('Invalid snapshot state: must not be undefined');
+  assertJsonSerializableState(snapshot.state);
 }
 
 async function fsyncDirectoryReal(dirPath: string): Promise<void> {

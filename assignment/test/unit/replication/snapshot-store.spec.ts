@@ -5,6 +5,7 @@ import type { SnapshotData } from '../../../src/shared/ports/hooks.port';
 import {
   SnapshotStore,
   type SnapshotFsOps,
+  assertJsonSerializableState,
   canonicalJson,
   computeStateHash,
 } from '../../../src/replication/snapshot-store';
@@ -434,5 +435,103 @@ describe('UT-M4-04 SnapshotStore', () => {
 
     expect(openCount).toBe(2);
     expect(await store.load()).toEqual(snap2);
+  });
+
+  it('UT-M4-04 save rejects non-JSON types and cycles in state before calling fs.open()', async () => {
+    let openCalls = 0;
+    let mkdirCalls = 0;
+    const mockFs: SnapshotFsOps = {
+      async mkdir() {
+        mkdirCalls += 1;
+      },
+      async open() {
+        openCalls += 1;
+        throw new Error('fs.open must not be called');
+      },
+      async rename() {
+        throw new Error('fs.rename must not be called');
+      },
+      async readFile() {
+        const err = new Error('ENOENT') as NodeJS.ErrnoException;
+        err.code = 'ENOENT';
+        throw err;
+      },
+      async fsyncDir() {
+        throw new Error('fs.fsyncDir must not be called');
+      },
+    };
+
+    const store = new SnapshotStore('/virtual/node-5', { fs: mockFs });
+    const cyclicObj: Record<string, unknown> = { ok: true };
+    cyclicObj.self = cyclicObj;
+    const cyclicArr: unknown[] = [1];
+    cyclicArr.push(cyclicArr);
+
+    class CustomState {
+      constructor(public readonly round: number) {}
+    }
+
+    const invalidStates: Array<{ label: string; state: unknown; skipHash?: boolean }> = [
+      { label: 'Map', state: { players: new Map([['p1', { alive: true }]]) } },
+      { label: 'Set', state: { tags: new Set(['alpha']) } },
+      { label: 'Date', state: { createdAt: new Date('2026-01-02T03:04:05.000Z') } },
+      { label: 'BigInt', state: { seq: 42n } },
+      { label: 'Function', state: { fn: () => 'bad' } },
+      { label: 'Symbol', state: { sym: Symbol('s') } },
+      { label: 'NaN', state: { score: Number.NaN } },
+      { label: 'Infinity', state: { max: Number.POSITIVE_INFINITY } },
+      { label: '-Infinity', state: { min: Number.NEGATIVE_INFINITY } },
+      { label: 'undefined in array', state: { list: [1, undefined] } },
+      { label: 'toJSON object', state: { custom: { a: 1, toJSON: () => ({ b: 2 }) } } },
+      { label: 'RegExp', state: { pattern: /wolf/ } },
+      { label: 'class instance', state: new CustomState(3) },
+      { label: 'cyclic object', state: cyclicObj, skipHash: true },
+      { label: 'cyclic array', state: cyclicArr, skipHash: true },
+    ];
+
+    for (const { state, skipHash } of invalidStates) {
+      expect(() => assertJsonSerializableState(state)).toThrow(/Invalid snapshot state:/);
+      await expect(
+        store.save({
+          lastIncludedOffset: 1,
+          lastIncludedTerm: 1,
+          state,
+          stateHash: skipHash ? 'placeholder-hash' : computeStateHash(state),
+        }),
+      ).rejects.toThrow(/Invalid snapshot state:/);
+    }
+
+    expect(openCalls).toBe(0);
+    expect(mkdirCalls).toBe(0);
+  });
+
+  it('UT-M4-04 save allows shared non-cyclic references, null-prototype objects, and optional undefined fields', async () => {
+    const dir = await makeTempDir();
+    const store = new SnapshotStore(dir);
+    const sharedRole = { team: 'VILLAGE', alive: true };
+    const nullProto = Object.assign(Object.create(null) as Record<string, unknown>, { code: 200 });
+    const state = {
+      players: { p1: sharedRole, p2: sharedRole },
+      extra: nullProto,
+      winner: undefined,
+    };
+    const snapshot: SnapshotData = {
+      lastIncludedOffset: 7,
+      lastIncludedTerm: 2,
+      state,
+      stateHash: computeStateHash(state),
+    };
+
+    await store.save(snapshot);
+    const loaded = await store.load();
+    expect(loaded).toEqual({
+      lastIncludedOffset: 7,
+      lastIncludedTerm: 2,
+      state: {
+        players: { p1: sharedRole, p2: sharedRole },
+        extra: { code: 200 },
+      },
+      stateHash: snapshot.stateHash,
+    });
   });
 });
