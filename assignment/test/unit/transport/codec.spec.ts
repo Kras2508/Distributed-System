@@ -154,11 +154,12 @@ describe('UT-M1-01 LengthPrefixCodec & LengthPrefixDecoder', () => {
     expect(decoder.push(codec.encode(fresh))).toEqual([fresh]);
   });
 
-  it('UT-M1-01 throws immediately on mid-chunk error with partialFrames and clears buffer', () => {
+  it('UT-M1-01 preserves partialFrames and trailing frames on mid-chunk body error', () => {
     const codec = new LengthPrefixCodec();
     const decoder = new LengthPrefixDecoder();
     const validA = makeEnvelope({ requestId: '1-301', payload: { seq: 'A' } });
     const validC = makeEnvelope({ requestId: '1-303', payload: { seq: 'C' } });
+    const validD = makeEnvelope({ requestId: '1-304', payload: { seq: 'D' } });
 
     const chunk = Buffer.concat([codec.encode(validA), rawFrame('{broken-json'), codec.encode(validC)]);
     let caught: unknown;
@@ -171,22 +172,59 @@ describe('UT-M1-01 LengthPrefixCodec & LengthPrefixDecoder', () => {
     expect(caught).toBeInstanceOf(CodecError);
     expect((caught as CodecError).partialFrames).toEqual([validA]);
 
-    // Buffer was cleared immediately so subsequent valid chunks decode cleanly
-    const validD = makeEnvelope({ requestId: '1-304', payload: { seq: 'D' } });
-    expect(decoder.push(codec.encode(validD))).toEqual([validD]);
+    // Trailing validC was kept in buffer past frameEnd, so pushing validD yields [validC, validD]
+    expect(decoder.push(codec.encode(validD))).toEqual([validC, validD]);
 
-    // FrameTooLargeError mid-chunk also preserves partialFrames and clears buffer
+    // FrameTooLargeError mid-chunk is a framing desync: preserves partialFrames and clears buffer
     const overHeader = Buffer.allocUnsafe(4);
     overHeader.writeUInt32BE(MAX_FRAME_BYTES + 1, 0);
     let tooLargeErr: unknown;
     try {
-      decoder.push(Buffer.concat([codec.encode(validA), overHeader]));
+      decoder.push(Buffer.concat([codec.encode(validA), overHeader, codec.encode(validC)]));
     } catch (err) {
       tooLargeErr = err;
     }
     expect(tooLargeErr).toBeInstanceOf(FrameTooLargeError);
     expect((tooLargeErr as FrameTooLargeError).partialFrames).toEqual([validA]);
     expect(decoder.push(codec.encode(validD))).toEqual([validD]);
+  });
+
+  it('UT-M1-01 handles split-chunk bad headers and split-chunk corrupt body with non-empty buffer', () => {
+    const codec = new LengthPrefixCodec();
+    const decoder = new LengthPrefixDecoder();
+    const validA = makeEnvelope({ requestId: '1-401', payload: { seq: 'A' } });
+    const validC = makeEnvelope({ requestId: '1-403', payload: { seq: 'C' } });
+    const validD = makeEnvelope({ requestId: '1-404', payload: { seq: 'D' } });
+
+    // Test A1: 2+2 byte split on oversized header
+    const overHeader = Buffer.allocUnsafe(4);
+    overHeader.writeUInt32BE(MAX_FRAME_BYTES + 1, 0);
+    expect(decoder.push(overHeader.subarray(0, 2))).toEqual([]);
+    expect(() => decoder.push(overHeader.subarray(2))).toThrow(FrameTooLargeError);
+    expect(decoder.push(codec.encode(validD))).toEqual([validD]);
+
+    // Test A2: 2+2 byte split on zero-length header
+    const zeroHeader = Buffer.alloc(4, 0);
+    expect(decoder.push(zeroHeader.subarray(0, 2))).toEqual([]);
+    expect(() => decoder.push(zeroHeader.subarray(2))).toThrow(CodecError);
+    expect(decoder.push(codec.encode(validD))).toEqual([validD]);
+
+    // Test B: split [validA][corruptJsonB][validC] across chunks
+    const corruptB = rawFrame('{broken-json');
+    const splitPoint = Math.floor(corruptB.length / 2);
+    const chunk1 = Buffer.concat([codec.encode(validA), corruptB.subarray(0, splitPoint)]);
+    const chunk2 = Buffer.concat([corruptB.subarray(splitPoint), codec.encode(validC)]);
+
+    expect(decoder.push(chunk1)).toEqual([validA]);
+    let splitErr: unknown;
+    try {
+      decoder.push(chunk2);
+    } catch (err) {
+      splitErr = err;
+    }
+    expect(splitErr).toBeInstanceOf(CodecError);
+    expect((splitErr as CodecError).partialFrames).toEqual([]);
+    expect(decoder.push(codec.encode(validD))).toEqual([validC, validD]);
   });
 
   it('UT-M1-01 accepts an envelope of exact MAX_FRAME_BYTES and rejects MAX_FRAME_BYTES + 1', () => {

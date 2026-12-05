@@ -85,29 +85,27 @@ export class LengthPrefixDecoder {
 
     while (working.length - offset >= 4) {
       const frameLength = working.readUInt32BE(offset);
-      if (frameLength > 0 && frameLength <= MAX_FRAME_BYTES && working.length - offset < 4 + frameLength) {
+      if (frameLength === 0) {
+        this.buffer = Buffer.alloc(0);
+        throw new CodecError('Frame length must be greater than 0', frames);
+      }
+      if (frameLength > MAX_FRAME_BYTES) {
+        this.buffer = Buffer.alloc(0);
+        throw new FrameTooLargeError(frameLength, MAX_FRAME_BYTES, frames);
+      }
+      if (working.length - offset < 4 + frameLength) {
         break;
       }
 
+      const frameEnd = offset + 4 + frameLength;
+      const rawJson = working.subarray(offset + 4, frameEnd).toString('utf8');
       try {
-        if (frameLength === 0) {
-          throw new CodecError('Frame length must be greater than 0', frames);
-        }
-        if (frameLength > MAX_FRAME_BYTES) {
-          throw new FrameTooLargeError(frameLength, MAX_FRAME_BYTES, frames);
-        }
-
-        const frameEnd = offset + 4 + frameLength;
-        const rawJson = working.subarray(offset + 4, frameEnd).toString('utf8');
         frames.push(validateEnvelope(parseJson(rawJson)));
-        offset = frameEnd;
       } catch (err) {
-        this.buffer = Buffer.alloc(0);
-        if (frames.length > 0 && err instanceof CodecError && !(err instanceof FrameTooLargeError)) {
-          throw new CodecError(err.message, frames);
-        }
-        throw err;
+        this.buffer = frameEnd < working.length ? Buffer.from(working.subarray(frameEnd)) : Buffer.alloc(0);
+        throw new CodecError((err as Error).message, frames);
       }
+      offset = frameEnd;
     }
 
     this.buffer = offset < working.length ? Buffer.from(working.subarray(offset)) : Buffer.alloc(0);
