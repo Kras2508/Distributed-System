@@ -63,33 +63,39 @@ describe('LogStore', () => {
     const e1 = makeEntry(1, 1);
     const e2 = makeEntry(2, 1);
     const e3 = makeEntry(3, 2);
+    const e4 = makeEntry(4, 2);
     await store.append([e1]);
-    await store.append([e2, e3]);
+    await store.append([e2, e3, e4]);
 
-    expect(store.lastOffset()).toBe(3);
+    expect(store.lastOffset()).toBe(4);
     expect(store.lastTerm()).toBe(2);
     expect(store.termAt(0)).toBe(0);
     expect(store.termAt(1)).toBe(1);
     expect(store.termAt(2)).toBe(1);
     expect(store.termAt(3)).toBe(2);
-    expect(store.termAt(4)).toBe(0);
+    expect(store.termAt(4)).toBe(2);
+    expect(store.termAt(5)).toBe(0);
     expect(store.get(1)).toEqual(e1);
     expect(store.get(2)).toEqual(e2);
     expect(store.get(3)).toEqual(e3);
-    expect(store.get(4)).toBeUndefined();
+    expect(store.get(4)).toEqual(e4);
+    expect(store.get(5)).toBeUndefined();
 
-    expect(store.slice(2)).toEqual([e2, e3]);
+    expect(store.slice(2)).toEqual([e2, e3, e4]);
+    expect(store.slice(2, 4)).toEqual([e2, e3, e4]);
     expect(store.slice(1, 2)).toEqual([e1, e2]);
-    expect(store.slice(2, 1)).toEqual([e2]);
+    expect(store.slice(2, 2)).toEqual([e2]);
+    expect(store.slice(3, 2)).toEqual([]);
     expect(store.slice(0, 2)).toEqual([e1, e2]);
     expect(store.slice(2, 0)).toEqual([]);
-    expect(store.slice(4)).toEqual([]);
+    expect(store.slice(2, 10)).toEqual([e2, e3, e4]);
+    expect(store.slice(5)).toEqual([]);
 
     const reloaded = new LogStore(dir);
     await reloaded.load();
-    expect(reloaded.lastOffset()).toBe(3);
+    expect(reloaded.lastOffset()).toBe(4);
     expect(reloaded.lastTerm()).toBe(2);
-    expect(reloaded.slice(1)).toEqual([e1, e2, e3]);
+    expect(reloaded.slice(1)).toEqual([e1, e2, e3, e4]);
   });
 
   it('UT-M4-01 crash recovery discards trailing truncated line and supports subsequent append', async () => {
@@ -272,11 +278,13 @@ describe('LogStore', () => {
       async readFile() {
         return '';
       },
-      async open(): Promise<FsFileHandle> {
+      async open(_filePath, flags): Promise<FsFileHandle> {
         return {
           async writeFile() {},
           async sync() {
-            throw new Error('disk full');
+            if (flags === 'a') {
+              throw new Error('disk full');
+            }
           },
           async close() {
             closed = true;
@@ -462,5 +470,92 @@ describe('LogStore', () => {
 
     await store.append([makeEntry(2, 1)]);
     expect(fsyncDirCalls).toEqual([dir]);
+  });
+
+  it('UT-M4-01 double failure in append throws AggregateError and blocks mutations until clean load()', async () => {
+    const dir = await createTempDir();
+    let failWrites = false;
+
+    const wrappedFs: FsOps = {
+      ...defaultFsOps,
+      async open(filePath, flags) {
+        const fh = await defaultFsOps.open(filePath, flags);
+        return {
+          async writeFile(data, enc) {
+            if (failWrites && flags === 'a') {
+              throw new Error('append write failed');
+            }
+            await fh.writeFile(data, enc);
+          },
+          async sync() {
+            if (failWrites && flags === 'w') {
+              throw new Error('recovery sync failed');
+            }
+            await fh.sync();
+          },
+          close: () => fh.close(),
+        };
+      },
+    };
+
+    const store = new LogStore(dir, wrappedFs);
+    await store.load();
+    const e1 = makeEntry(1, 1);
+    await store.append([e1]);
+
+    failWrites = true;
+    const e2 = makeEntry(2, 1);
+    let caught: unknown;
+    try {
+      await store.append([e2]);
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(AggregateError);
+    const agg = caught as AggregateError;
+    expect(agg.message).toContain('LogStore append and disk reconciliation both failed');
+    expect(agg.errors).toHaveLength(2);
+    expect((agg.errors[0] as Error).message).toBe('append write failed');
+    expect((agg.errors[1] as Error).message).toBe('recovery sync failed');
+
+    expect(store.lastOffset()).toBe(1);
+
+    failWrites = false;
+    await expect(store.append([e2])).rejects.toThrow('LogStore is in a corrupted state; reload before mutating');
+    await expect(store.append([])).rejects.toThrow('LogStore is in a corrupted state; reload before mutating');
+    await expect(store.truncateFrom(1)).rejects.toThrow('LogStore is in a corrupted state; reload before mutating');
+
+    await store.load();
+    expect(store.lastOffset()).toBe(1);
+    await store.append([e2]);
+    expect(store.lastOffset()).toBe(2);
+    await store.truncateFrom(2);
+    expect(store.lastOffset()).toBe(1);
+  });
+
+  it('UT-M4-01 defensive cloning isolates internal entries from input and returned payload mutations', async () => {
+    const dir = await createTempDir();
+    const store = new LogStore(dir);
+    await store.load();
+
+    const input = makeEntry(1, 1, 'initial-target');
+    await store.append([input]);
+    (input.payload as { targetId: string }).targetId = 'mutated-input';
+    input.term = 99;
+
+    const fromGet = store.get(1) as LogEntry<'CastVote'>;
+    expect(fromGet.term).toBe(1);
+    expect(fromGet.payload.targetId).toBe('initial-target');
+    fromGet.payload.targetId = 'mutated-get';
+
+    const fromSlice = store.slice(1, 1) as LogEntry<'CastVote'>[];
+    expect(fromSlice).toHaveLength(1);
+    expect(fromSlice[0].payload.targetId).toBe('initial-target');
+    fromSlice[0].payload.targetId = 'mutated-slice';
+
+    const freshGet = store.get(1) as LogEntry<'CastVote'>;
+    expect(freshGet.payload.targetId).toBe('initial-target');
+    expect((store.slice(1, 1)[0] as LogEntry<'CastVote'>).payload.targetId).toBe('initial-target');
   });
 });

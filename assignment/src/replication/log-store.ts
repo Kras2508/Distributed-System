@@ -70,6 +70,7 @@ export class LogStore {
   private readonly tmpPath: string;
   private entries: LogEntry[] = [];
   private fileExistsOnDisk = false;
+  private corrupted = false;
   private opChain: Promise<void> = Promise.resolve();
 
   constructor(
@@ -98,6 +99,7 @@ export class LogStore {
         if ((err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
           this.entries = [];
           this.fileExistsOnDisk = false;
+          this.corrupted = false;
           return;
         }
         throw err;
@@ -131,20 +133,25 @@ export class LogStore {
       }
       this.entries = loaded;
       this.fileExistsOnDisk = true;
+      this.corrupted = false;
     });
   }
 
   async append(entries: LogEntry[]): Promise<void> {
     return this.runSerialized(async () => {
+      if (this.corrupted) {
+        throw new Error('LogStore is in a corrupted state; reload before mutating');
+      }
       if (entries.length === 0) return;
 
       let expectedOffset = this.lastOffset() + 1;
+      const clonedEntries: LogEntry[] = [];
       for (const entry of entries) {
-        assertValidEntry(entry, expectedOffset);
+        clonedEntries.push(structuredClone(assertValidEntry(entry, expectedOffset)));
         expectedOffset++;
       }
 
-      const data = entries.map((e) => `${JSON.stringify(e)}\n`).join('');
+      const data = clonedEntries.map((e) => `${JSON.stringify(e)}\n`).join('');
       try {
         await this.writeToFile(this.logPath, 'a', data);
         if (!this.fileExistsOnDisk) {
@@ -152,10 +159,18 @@ export class LogStore {
           this.fileExistsOnDisk = true;
         }
       } catch (err) {
-        await this.writeEntriesAtomic(this.entries).catch(() => undefined);
+        try {
+          await this.writeEntriesAtomic(this.entries);
+        } catch (recoveryErr) {
+          this.corrupted = true;
+          throw new AggregateError(
+            [err, recoveryErr],
+            'LogStore append and disk reconciliation both failed',
+          );
+        }
         throw err;
       }
-      this.entries.push(...entries);
+      this.entries.push(...clonedEntries);
     });
   }
 
@@ -163,7 +178,7 @@ export class LogStore {
     if (!Number.isInteger(offset) || offset < 1 || offset > this.entries.length) {
       return undefined;
     }
-    return this.entries[offset - 1];
+    return structuredClone(this.entries[offset - 1]);
   }
 
   lastOffset(): number {
@@ -181,16 +196,18 @@ export class LogStore {
     return this.entries[offset - 1].term;
   }
 
-  slice(fromOffset: number, maxCount?: number): LogEntry[] {
-    const startIdx = Math.max(0, fromOffset - 1);
-    if (startIdx >= this.entries.length) return [];
-    if (maxCount === undefined) return this.entries.slice(startIdx);
-    if (maxCount <= 0) return [];
-    return this.entries.slice(startIdx, startIdx + maxCount);
+  slice(fromOffset: number, toOffset?: number): LogEntry[] {
+    const from = Math.max(1, fromOffset);
+    const to = toOffset === undefined ? this.entries.length : Math.min(toOffset, this.entries.length);
+    if (!(from <= to) || from > this.entries.length) return [];
+    return this.entries.slice(from - 1, to).map((e) => structuredClone(e));
   }
 
   async truncateFrom(offset: number): Promise<void> {
     return this.runSerialized(async () => {
+      if (this.corrupted) {
+        throw new Error('LogStore is in a corrupted state; reload before mutating');
+      }
       if (!Number.isInteger(offset) || offset < 1) {
         throw new Error(`Invalid truncate offset: ${offset}`);
       }
