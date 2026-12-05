@@ -1,7 +1,22 @@
-import type { Envelope } from '../shared/types/envelope';
+import type { Envelope, MessageType } from '../shared/types/envelope';
 
 /** Maximum payload size per TCP frame (4 MB, docs/08-protocol.md §8.1). */
 export const MAX_FRAME_BYTES = 4 * 1024 * 1024;
+
+const VALID_MESSAGE_TYPES: ReadonlySet<MessageType> = new Set<MessageType>([
+  'RequestVote',
+  'RequestVoteReply',
+  'AppendEntries',
+  'AppendEntriesReply',
+  'Forward',
+  'ForwardReply',
+  'WhoIsGM',
+  'WhoIsGMReply',
+  'StatsPrepare',
+  'StatsPrepareReply',
+  'StatsDecision',
+  'StatsDecisionReply',
+]);
 
 /** Base error for framing, JSON parsing, or envelope validation failures. */
 export class CodecError extends Error {
@@ -67,24 +82,30 @@ export class LengthPrefixDecoder {
 
     while (working.length - offset >= 4) {
       const frameLength = working.readUInt32BE(offset);
-      if (frameLength === 0) {
-        this.buffer = Buffer.alloc(0);
-        throw new CodecError('Frame length must be greater than 0');
-      }
-      if (frameLength > MAX_FRAME_BYTES) {
-        this.buffer = Buffer.alloc(0);
-        throw new FrameTooLargeError(frameLength, MAX_FRAME_BYTES);
-      }
-      if (working.length - offset < 4 + frameLength) {
+      if (frameLength > 0 && frameLength <= MAX_FRAME_BYTES && working.length - offset < 4 + frameLength) {
         break;
       }
 
-      const rawJson = working.subarray(offset + 4, offset + 4 + frameLength).toString('utf8');
-      offset += 4 + frameLength;
-      this.buffer = offset < working.length ? Buffer.from(working.subarray(offset)) : Buffer.alloc(0);
+      try {
+        if (frameLength === 0) {
+          throw new CodecError('Frame length must be greater than 0');
+        }
+        if (frameLength > MAX_FRAME_BYTES) {
+          throw new FrameTooLargeError(frameLength, MAX_FRAME_BYTES);
+        }
 
-      const parsed = parseJson(rawJson);
-      frames.push(validateEnvelope(parsed));
+        const frameEnd = offset + 4 + frameLength;
+        const rawJson = working.subarray(offset + 4, frameEnd).toString('utf8');
+        frames.push(validateEnvelope(parseJson(rawJson)));
+        offset = frameEnd;
+      } catch (err) {
+        if (frames.length > 0) {
+          this.buffer = Buffer.from(working.subarray(offset));
+          return frames;
+        }
+        this.buffer = Buffer.alloc(0);
+        throw err;
+      }
     }
 
     this.buffer = offset < working.length ? Buffer.from(working.subarray(offset)) : Buffer.alloc(0);
@@ -113,7 +134,7 @@ function validateEnvelope(value: unknown): Envelope {
   }
 
   const record = value as Record<string, unknown>;
-  if (typeof record.type !== 'string' || record.type.length === 0) {
+  if (typeof record.type !== 'string' || !VALID_MESSAGE_TYPES.has(record.type as MessageType)) {
     throw new CodecError('Invalid envelope: missing or invalid "type"');
   }
   if (typeof record.term !== 'number' || !Number.isFinite(record.term)) {
@@ -127,6 +148,18 @@ function validateEnvelope(value: unknown): Envelope {
   }
   if (typeof record.requestId !== 'string') {
     throw new CodecError('Invalid envelope: missing or invalid "requestId"');
+  }
+  if (!('payload' in record) || record.payload === undefined) {
+    throw new CodecError('Invalid envelope: missing "payload"');
+  }
+  if (record.replyTo !== undefined && typeof record.replyTo !== 'string') {
+    throw new CodecError('Invalid envelope: invalid "replyTo"');
+  }
+  if (
+    record.vclock !== undefined &&
+    (!Array.isArray(record.vclock) || !record.vclock.every((n) => typeof n === 'number' && Number.isFinite(n)))
+  ) {
+    throw new CodecError('Invalid envelope: invalid "vclock"');
   }
 
   return record as unknown as Envelope;

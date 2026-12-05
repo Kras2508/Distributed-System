@@ -127,12 +127,19 @@ describe('UT-M1-01 LengthPrefixCodec & LengthPrefixDecoder', () => {
       null,
       [],
       'string-not-object',
-      { term: 1, lamport: 1, senderId: 1, requestId: '1-1' },
-      { type: '', term: 1, lamport: 1, senderId: 1, requestId: '1-1' },
-      { type: 'RequestVote', term: '1', lamport: 1, senderId: 1, requestId: '1-1' },
-      { type: 'RequestVote', term: 1, lamport: null, senderId: 1, requestId: '1-1' },
-      { type: 'RequestVote', term: 1, lamport: 1, senderId: '1', requestId: '1-1' },
-      { type: 'RequestVote', term: 1, lamport: 1, senderId: 1, requestId: 123 },
+      { term: 1, lamport: 1, senderId: 1, requestId: '1-1', payload: {} },
+      { type: '', term: 1, lamport: 1, senderId: 1, requestId: '1-1', payload: {} },
+      { type: 'UnknownMessageType', term: 1, lamport: 1, senderId: 1, requestId: '1-1', payload: {} },
+      { type: 'RequestVote', term: '1', lamport: 1, senderId: 1, requestId: '1-1', payload: {} },
+      { type: 'RequestVote', term: 1, lamport: null, senderId: 1, requestId: '1-1', payload: {} },
+      { type: 'RequestVote', term: 1, lamport: 1, senderId: '1', requestId: '1-1', payload: {} },
+      { type: 'RequestVote', term: 1, lamport: 1, senderId: 1, requestId: 123, payload: {} },
+      { type: 'RequestVote', term: 1, lamport: 1, senderId: 1, requestId: '1-1' },
+      { type: 'RequestVote', term: 1, lamport: 1, senderId: 1, requestId: '1-1', replyTo: 99, payload: {} },
+      { type: 'RequestVote', term: 1, lamport: 1, senderId: 1, requestId: '1-1', replyTo: null, payload: {} },
+      { type: 'RequestVote', term: 1, lamport: 1, senderId: 1, requestId: '1-1', vclock: '1,2', payload: {} },
+      { type: 'RequestVote', term: 1, lamport: 1, senderId: 1, requestId: '1-1', vclock: [1, '2'], payload: {} },
+      { type: 'RequestVote', term: 1, lamport: 1, senderId: 1, requestId: '1-1', vclock: [1, null], payload: {} },
     ];
 
     for (const shape of invalidShapes) {
@@ -145,5 +152,44 @@ describe('UT-M1-01 LengthPrefixCodec & LengthPrefixDecoder', () => {
     decoder.reset();
     const fresh = makeEnvelope({ requestId: '1-200' });
     expect(decoder.push(codec.encode(fresh))).toEqual([fresh]);
+  });
+
+  it('UT-M1-01 preserves valid preceding frames when a mid-chunk frame is corrupt', () => {
+    const codec = new LengthPrefixCodec();
+    const decoder = new LengthPrefixDecoder();
+    const validA = makeEnvelope({ requestId: '1-301', payload: { seq: 'A' } });
+    const corruptB = rawFrame('{corrupt-json-b');
+    const validC = makeEnvelope({ requestId: '1-303', payload: { seq: 'C' } });
+
+    const chunk = Buffer.concat([codec.encode(validA), corruptB, codec.encode(validC)]);
+    expect(decoder.push(chunk)).toEqual([validA]);
+    expect(() => decoder.push(Buffer.alloc(0))).toThrow(CodecError);
+
+    // Decoder buffer is clean after throwing on the corrupt frame
+    const validD = makeEnvelope({ requestId: '1-304', payload: { seq: 'D' } });
+    expect(decoder.push(codec.encode(validD))).toEqual([validD]);
+  });
+
+  it('UT-M1-01 accepts an envelope of exact MAX_FRAME_BYTES and rejects MAX_FRAME_BYTES + 1', () => {
+    const codec = new LengthPrefixCodec();
+    const decoder = new LengthPrefixDecoder();
+    const base = makeEnvelope({ payload: { blob: '' } });
+    const overhead = Buffer.byteLength(JSON.stringify(base), 'utf8');
+    const exactPadLength = MAX_FRAME_BYTES - overhead;
+
+    const exactEnv = makeEnvelope({ payload: { blob: 'x'.repeat(exactPadLength) } });
+    expect(Buffer.byteLength(JSON.stringify(exactEnv), 'utf8')).toBe(MAX_FRAME_BYTES);
+
+    const encoded = codec.encode(exactEnv);
+    expect(encoded.readUInt32BE(0)).toBe(MAX_FRAME_BYTES);
+    expect(decoder.push(encoded)).toEqual([exactEnv]);
+
+    const oversizedByOne = makeEnvelope({ payload: { blob: 'x'.repeat(exactPadLength + 1) } });
+    expect(Buffer.byteLength(JSON.stringify(oversizedByOne), 'utf8')).toBe(MAX_FRAME_BYTES + 1);
+    expect(() => codec.encode(oversizedByOne)).toThrow(FrameTooLargeError);
+
+    const overHeader = Buffer.allocUnsafe(4);
+    overHeader.writeUInt32BE(MAX_FRAME_BYTES + 1, 0);
+    expect(() => decoder.push(overHeader)).toThrow(FrameTooLargeError);
   });
 });
