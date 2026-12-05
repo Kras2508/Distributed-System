@@ -19,6 +19,10 @@ function makeSources(): NodeLogSource[] {
 describe('UT-M9-02 LogMerger', () => {
   const merger = new LogMerger();
 
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   it('UT-M9-02 merges logs from 5 nodes sorted strictly by (lamport, nodeId, offset) including lamport ties', async () => {
     const requestedUrls: string[] = [];
     const responses: Record<string, unknown> = {
@@ -220,5 +224,85 @@ describe('UT-M9-02 LogMerger', () => {
       { nodeId: 4, error: 'timeout' },
     ]);
     expect((entryWithoutNodeId as Partial<NodeLogItem>).nodeId).toBeUndefined();
+  });
+
+  it('UT-M9-02 times out hung nodes while merging healthy nodes cleanly', async () => {
+    jest.useFakeTimers();
+
+    const sources: NodeLogSource[] = [
+      { nodeId: 1, baseUrl: 'http://node-1:3001' },
+      { nodeId: 2, baseUrl: 'http://node-2:3002' },
+      { nodeId: 3, baseUrl: 'http://node-3:3003' },
+    ];
+
+    const fetchFn: LogFetchFn = (url) => {
+      if (url.includes('node-2')) {
+        return new Promise(() => {});
+      }
+      if (url.includes('node-1')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [{ lamport: 2, offset: 0, term: 1, type: 'NoOp' }],
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => [{ lamport: 1, offset: 0, term: 1, type: 'GameStarted' }],
+      });
+    };
+
+    const timelinePromise = merger.fetchAndMerge(sources, fetchFn, 0, 500);
+    await jest.advanceTimersByTimeAsync(500);
+    const timeline = await timelinePromise;
+
+    expect(jest.getTimerCount()).toBe(0);
+    expect(timeline.entries.map((e) => [e.lamport, e.nodeId, e.type])).toEqual([
+      [1, 3, 'GameStarted'],
+      [2, 1, 'NoOp'],
+    ]);
+    expect(timeline.downNodes).toEqual([
+      { nodeId: 2, error: 'Timeout after 500ms' },
+    ]);
+    expect(merger.format(timeline)).toContain('node-2 down (Timeout after 500ms)');
+  });
+
+  it('UT-M9-02 preserves valid entries when a node returns a mix of valid and malformed entries', async () => {
+    const sources: NodeLogSource[] = [
+      { nodeId: 1, baseUrl: 'http://node-1:3001' },
+      { nodeId: 2, baseUrl: 'http://node-2:3002' },
+    ];
+    const validEntry = { lamport: 3, offset: 1, term: 1, type: 'PhaseStarted' };
+
+    const fetchFn: LogFetchFn = async (url) => {
+      if (url.includes('node-1')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [validEntry, { bad: true }],
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => [{ lamport: 1, offset: 0, term: 1, type: 'NoOp' }],
+      };
+    };
+
+    const timeline = await merger.fetchAndMerge(sources, fetchFn);
+
+    expect(timeline.entries).toEqual([
+      { nodeId: 2, lamport: 1, offset: 0, term: 1, type: 'NoOp' },
+      { nodeId: 1, lamport: 3, offset: 1, term: 1, type: 'PhaseStarted' },
+    ]);
+    expect(timeline.downNodes).toEqual([
+      { nodeId: 1, error: 'Partial invalid entries (1 skipped)' },
+    ]);
+    expect(merger.format(timeline).split('\n')).toEqual([
+      '[L1] node-2 offset=0 term=1 NoOp',
+      '[L3] node-1 offset=1 term=1 PhaseStarted',
+      'node-1 down (Partial invalid entries (1 skipped))',
+    ]);
   });
 });

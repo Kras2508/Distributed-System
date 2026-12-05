@@ -19,8 +19,8 @@ export type NodeLogSource =
 
 /** Result of fetching logs from one node. */
 export type NodeLogFetchResult =
-  | { nodeId: NodeId; ok: true; entries: NodeLogItem[] }
-  | { nodeId: NodeId; ok: false; error: string };
+  | { nodeId: NodeId; ok: true; entries: NodeLogItem[]; error?: string }
+  | { nodeId: NodeId; ok: false; error: string; entries?: NodeLogItem[] };
 
 /** Unreachable or failed node entry in a merged timeline. */
 export interface DownNode {
@@ -89,6 +89,27 @@ function normalizeEntry(entry: NodeLogItem, fallbackNodeId: NodeId): NodeLogItem
   };
 }
 
+async function raceWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return promise;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`Timeout after ${timeoutMs}ms`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 function formatEntryLine(entry: NodeLogItem): string {
   const parts = [
     `[L${entry.lamport}]`,
@@ -113,11 +134,12 @@ export class LogMerger {
     const downNodes: DownNode[] = [];
 
     for (const result of results) {
-      if (result.ok) {
+      if (result.entries) {
         for (const entry of result.entries) {
           entries.push(normalizeEntry(entry, result.nodeId));
         }
-      } else {
+      }
+      if (result.error !== undefined) {
         downNodes.push({ nodeId: result.nodeId, error: result.error });
       }
     }
@@ -142,9 +164,10 @@ export class LogMerger {
     nodes: NodeLogSource[],
     fetchFn: LogFetchFn,
     fromOffset = 0,
+    timeoutMs = 2000,
   ): Promise<MergedTimeline> {
     const results = await Promise.all(
-      nodes.map((node) => this.fetchNode(node, fetchFn, fromOffset)),
+      nodes.map((node) => this.fetchNode(node, fetchFn, fromOffset, timeoutMs)),
     );
     return this.merge(results);
   }
@@ -153,10 +176,11 @@ export class LogMerger {
     node: NodeLogSource,
     fetchFn: LogFetchFn,
     fromOffset: number,
+    timeoutMs: number,
   ): Promise<NodeLogFetchResult> {
     const url = `${resolveBaseUrl(node)}/log?from=${fromOffset}`;
     try {
-      const response = await fetchFn(url);
+      const response = await raceWithTimeout(fetchFn(url), timeoutMs);
       if (!response || typeof response.ok !== 'boolean' || typeof response.json !== 'function') {
         return { nodeId: node.nodeId, ok: false, error: 'Invalid fetch response' };
       }
@@ -169,14 +193,27 @@ export class LogMerger {
         return { nodeId: node.nodeId, ok: false, error: 'Invalid log payload' };
       }
       const entries: NodeLogItem[] = [];
+      let badCount = 0;
       for (const raw of rawEntries) {
         const parsed = parseLogItem(raw, node.nodeId);
-        if (!parsed) {
-          return { nodeId: node.nodeId, ok: false, error: 'Invalid log entry' };
+        if (parsed) {
+          entries.push(parsed);
+        } else {
+          badCount += 1;
         }
-        entries.push(parsed);
       }
-      return { nodeId: node.nodeId, ok: true, entries };
+      if (badCount === 0) {
+        return { nodeId: node.nodeId, ok: true, entries };
+      }
+      if (entries.length === 0) {
+        return { nodeId: node.nodeId, ok: false, error: 'Invalid log entry' };
+      }
+      return {
+        nodeId: node.nodeId,
+        ok: true,
+        entries,
+        error: `Partial invalid entries (${badCount} skipped)`,
+      };
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
       return { nodeId: node.nodeId, ok: false, error };
