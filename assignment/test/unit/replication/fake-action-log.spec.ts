@@ -7,18 +7,15 @@ import {
 import { FakeActionLog } from '../../../src/replication/fake-action-log';
 
 describe('UT-M8-04 FakeActionLog (LSP contract of ActionLogPort)', () => {
-  it('UT-M8-04 commits initial NoOp when starting as ready GM, then assigns gap-free offsets in order', async () => {
+  it('UT-M8-04 delivers every offset from 1 continuously (including initial NoOp replay) once per handler', async () => {
     const fake = new FakeActionLog({ nodeId: 1 });
     const log: ActionLogPort = fake;
     const receivedA: LogEntry[] = [];
     const receivedB: LogEntry[] = [];
 
-    // Ready GM in term 1 already has its term-1 NoOp at offset 1
-    expect(fake.entries()).toEqual([{ offset: 1, term: 1, type: 'NoOp', payload: {} }]);
-    expect(log.lastApplied()).toBe(1);
-
+    // Registering onCommitted after construction replays offset 1 (NoOp) immediately
     log.onCommitted((entry) => receivedA.push(entry));
-    log.onCommitted((entry) => receivedB.push(entry));
+    expect(receivedA).toEqual([{ offset: 1, term: 1, type: 'NoOp', payload: {} }]);
 
     const r1 = await log.propose({
       type: 'PlayerJoined',
@@ -27,6 +24,11 @@ describe('UT-M8-04 FakeActionLog (LSP contract of ActionLogPort)', () => {
       clientSeq: 1,
       payload: { playerId: 'p1', name: 'An', tokenHash: 'hash-1' },
     });
+
+    // A handler registered mid-log still receives offsets 1..2 replayed in order, then offset 3 live
+    log.onCommitted((entry) => receivedB.push(entry));
+    expect(receivedB.map((e) => e.offset)).toEqual([1, 2]);
+
     const r2 = await log.propose({
       type: 'PlayerJoined',
       requestId: 'r-2',
@@ -38,10 +40,10 @@ describe('UT-M8-04 FakeActionLog (LSP contract of ActionLogPort)', () => {
     expect(r1).toEqual({ offset: 2, term: 1 });
     expect(r2).toEqual({ offset: 3, term: 1 });
     expect(log.lastApplied()).toBe(3);
-    expect(receivedA.map((e) => e.offset)).toEqual([2, 3]);
-    expect(receivedB.map((e) => e.offset)).toEqual([2, 3]);
-    expect(receivedA[0].term).toBe(1);
-    expect(receivedA[1].payload).toEqual({ playerId: 'p2', name: 'Binh', tokenHash: 'hash-2' });
+    expect(receivedA.map((e) => e.offset)).toEqual([1, 2, 3]);
+    expect(receivedB.map((e) => e.offset)).toEqual([1, 2, 3]);
+    expect(receivedA[0].type).toBe('NoOp');
+    expect(receivedA[2].payload).toEqual({ playerId: 'p2', name: 'Binh', tokenHash: 'hash-2' });
   });
 
   it('UT-M8-04 rejects propose with NotLeaderError(NOT_LEADER) in BACKUP and CANDIDATE modes', async () => {
@@ -79,29 +81,24 @@ describe('UT-M8-04 FakeActionLog (LSP contract of ActionLogPort)', () => {
     log.onCommitted((entry) => timeline.push(`commit:${entry.type}@${entry.offset}:t${entry.term}`));
     log.onRoleChanged((info) => timeline.push(`role:${info.role}:t${info.term}:ready=${info.ready}`));
 
-    // Before term-1 NoOp commits, GM is NOT_READY
     expect(log.roleInfo()).toEqual({ role: 'GM', term: 1, leaderId: 3, ready: false });
     await expect(log.propose({ type: 'PhaseClosed', payload: { phase: 'NIGHT', round: 1, reason: 'all' } }))
       .rejects.toMatchObject({ leaderId: 3, reason: 'NOT_READY' });
 
-    // Committing NoOp delivers onCommitted(NoOp) BEFORE onRoleChanged(ready=true) (ADR-03)
     const noOp1 = log.commitNoOp();
     expect(noOp1).toEqual({ offset: 1, term: 1, type: 'NoOp', payload: {} });
     expect(log.roleInfo().ready).toBe(true);
-    // Calling commitNoOp() again in the same term is idempotent
     expect(log.commitNoOp()).toEqual(noOp1);
     expect(log.entries()).toHaveLength(1);
 
     await log.propose({ type: 'PhaseClosed', payload: { phase: 'NIGHT', round: 1, reason: 'all' } });
 
-    // Advancing GM to term 2 MUST reset ready=false (never inherit term 1's ready=true)
     log.setRole({ role: 'GM', term: 2 });
     expect(log.roleInfo()).toEqual({ role: 'GM', term: 2, leaderId: 3, ready: false });
     await expect(
       log.propose({ type: 'NightResolved', payload: { round: 1, deaths: [], seerResult: null } }),
     ).rejects.toMatchObject({ leaderId: 3, reason: 'NOT_READY' });
 
-    // Requesting ready=true in term 2 commits term-2 NoOp first, then marks ready=true
     log.setRole({ ready: true });
     expect(log.roleInfo()).toEqual({ role: 'GM', term: 2, leaderId: 3, ready: true });
 
@@ -162,39 +159,60 @@ describe('UT-M8-04 FakeActionLog (LSP contract of ActionLogPort)', () => {
       payload: { phase: 'NIGHT', round: 1, reason: 'all' },
     });
 
-    // Offset 1 is the initial term-1 NoOp; PhaseClosed is 2, NightResolved is 3
-    expect(orderHandler1).toEqual([2, 3]);
-    expect(orderHandler2).toEqual([2, 3]);
+    expect(orderHandler1).toEqual([1, 2, 3]);
+    expect(orderHandler2).toEqual([1, 2, 3]);
     expect(log.lastApplied()).toBe(3);
     expect(log.entries().map((e) => e.type)).toEqual(['NoOp', 'PhaseClosed', 'NightResolved']);
   });
 
-  it('UT-M8-04 isolates throwing onCommitted handlers so propose resolves and remaining handlers and queued entries drain', async () => {
-    const errors: Array<{ message: string; offset: number }> = [];
-    const log = new FakeActionLog({
-      onHandlerError: (err, entry) => errors.push({ message: (err as Error).message, offset: entry.offset }),
-    });
-    const deliveredToSecond: number[] = [];
-
-    log.onCommitted((entry) => {
+  it('UT-M8-04 propagates handler exceptions by default after draining, and routes to onHandlerError when provided', async () => {
+    // Default mode: never swallows errors silently, while still delivering to other handlers and draining
+    const strictLog = new FakeActionLog();
+    const strictSecond: number[] = [];
+    strictLog.onCommitted((entry) => {
       if (entry.type === 'PhaseClosed') {
-        void log.propose({ type: 'NightResolved', payload: { round: 1, deaths: [], seerResult: null } });
-        throw new Error('handler-1 failure');
+        void strictLog.propose({ type: 'NightResolved', payload: { round: 1, deaths: [], seerResult: null } });
+        throw new Error('apply bug');
       }
     });
-    log.onCommitted((entry) => {
-      deliveredToSecond.push(entry.offset);
+    strictLog.onCommitted((entry) => {
+      strictSecond.push(entry.offset);
     });
 
-    const result = await log.propose({
+    await expect(
+      strictLog.propose({ type: 'PhaseClosed', payload: { phase: 'NIGHT', round: 1, reason: 'all' } }),
+    ).rejects.toThrow('apply bug');
+    expect(strictSecond).toEqual([1, 2, 3]);
+    expect(strictLog.lastApplied()).toBe(3);
+
+    // Multiple throwing handlers surface AggregateError
+    const multiLog = new FakeActionLog();
+    multiLog.onCommitted((entry) => {
+      if (entry.type === 'GameEnded') throw new Error('err-1');
+    });
+    multiLog.onCommitted((entry) => {
+      if (entry.type === 'GameEnded') throw new Error('err-2');
+    });
+    await expect(multiLog.propose({ type: 'GameEnded', payload: { winner: 'WOLVES' } })).rejects.toBeInstanceOf(
+      AggregateError,
+    );
+
+    // Explicit onHandlerError mode: observes errors and lets propose resolve
+    const observed: Array<{ message: string; offset: number }> = [];
+    const observedLog = new FakeActionLog({
+      onHandlerError: (err, entry) => observed.push({ message: (err as Error).message, offset: entry.offset }),
+    });
+    observedLog.onCommitted((entry) => {
+      if (entry.type === 'PhaseClosed') {
+        throw new Error('observed failure');
+      }
+    });
+    const res = await observedLog.propose({
       type: 'PhaseClosed',
       payload: { phase: 'NIGHT', round: 1, reason: 'timeout' },
     });
-
-    expect(result).toEqual({ offset: 2, term: 1 });
-    expect(errors).toEqual([{ message: 'handler-1 failure', offset: 2 }]);
-    expect(deliveredToSecond).toEqual([2, 3]);
-    expect(log.lastApplied()).toBe(3);
+    expect(res).toEqual({ offset: 2, term: 1 });
+    expect(observed).toEqual([{ message: 'observed failure', offset: 2 }]);
   });
 
   it('UT-M8-04 enforces monotonic term, rejects invalid role transitions, and isolates defensive copies', async () => {
@@ -205,7 +223,6 @@ describe('UT-M8-04 FakeActionLog (LSP contract of ActionLogPort)', () => {
     log.setRole({ role: 'BACKUP', term: 2, leaderId: 4 });
     log.setRole({ role: 'GM', term: 3, ready: false });
     log.setRole({ ready: true });
-    // Staying GM in same term without changing ready keeps state and notifies
     log.setRole({ leaderId: 1 });
 
     expect(transitions).toEqual([
@@ -221,7 +238,6 @@ describe('UT-M8-04 FakeActionLog (LSP contract of ActionLogPort)', () => {
     expect(() => new FakeActionLog({ initialRole: { role: 'BACKUP', ready: true } })).toThrow(RangeError);
     expect(() => new FakeActionLog({ initialRole: { term: -1 } })).toThrow(RangeError);
 
-    // Defensive copies on roleInfo and delivered entries
     const info = log.roleInfo();
     info.term = 999;
     expect(log.roleInfo().term).toBe(3);
@@ -243,24 +259,34 @@ describe('UT-M8-04 FakeActionLog (LSP contract of ActionLogPort)', () => {
     });
   });
 
-  it('UT-M8-04 enforces non-decreasing term in replicateCommitted on BACKUP nodes', () => {
+  it('UT-M8-04 enforces non-decreasing term and higher-term step-down in replicateCommitted', async () => {
+    // On BACKUP: higher term updates role.term and notifies; lower term throws
     const backup = new FakeActionLog({
       nodeId: 2,
       initialRole: { role: 'BACKUP', term: 2, leaderId: 5 },
     });
     const delivered: LogEntry[] = [];
+    const roleEvents: RoleInfo[] = [];
     backup.onCommitted((entry) => delivered.push(entry));
+    backup.onRoleChanged((info) => roleEvents.push(info));
 
     const e1 = backup.replicateCommitted({ type: 'NoOp', payload: {} }, 2);
     const e2 = backup.replicateCommitted({ type: 'GameEnded', payload: { winner: 'VILLAGERS' } }, 3);
 
     expect(e1).toEqual({ offset: 1, term: 2, type: 'NoOp', payload: {} });
     expect(e2).toEqual({ offset: 2, term: 3, type: 'GameEnded', payload: { winner: 'VILLAGERS' } });
-    expect(backup.lastApplied()).toBe(2);
+    expect(backup.roleInfo()).toEqual({ role: 'BACKUP', term: 3, leaderId: 5, ready: false });
+    expect(roleEvents).toEqual([{ role: 'BACKUP', term: 3, leaderId: 5, ready: false }]);
     expect(delivered).toEqual([e1, e2]);
-
-    // Log terms can never decrease across offsets (log matching invariant)
     expect(() => backup.replicateCommitted({ type: 'NoOp', payload: {} }, 2)).toThrow(RangeError);
-    expect(backup.lastApplied()).toBe(2);
+
+    // On GM: receiving a higher-term replicated entry steps down to BACKUP so propose cannot write a lower term
+    const gm = new FakeActionLog({ nodeId: 1 });
+    gm.replicateCommitted({ type: 'NoOp', payload: {} }, 4);
+    expect(gm.roleInfo()).toEqual({ role: 'BACKUP', term: 4, leaderId: null, ready: false });
+    await expect(gm.propose({ type: 'NoOp', payload: {} })).rejects.toMatchObject({
+      leaderId: null,
+      reason: 'NOT_LEADER',
+    });
   });
 });

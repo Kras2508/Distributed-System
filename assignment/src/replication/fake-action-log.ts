@@ -11,7 +11,10 @@ import type { NodeId } from '../shared/types/envelope';
 export interface FakeActionLogOptions {
   nodeId?: NodeId;
   initialRole?: Partial<RoleInfo>;
-  /** Optional observer invoked if an onCommitted handler throws. */
+  /**
+   * Optional error observer for exceptions thrown inside onCommitted handlers.
+   * When omitted, handler exceptions are rethrown after draining so bugs in apply() fail tests loudly.
+   */
   onHandlerError?: (error: unknown, entry: LogEntry) => void;
 }
 
@@ -20,8 +23,9 @@ export interface FakeActionLogOptions {
  * Preserves the exact behavioral contract of RaftActionLog (LSP, REVIEW.md #23):
  *  - rejects propose() with NotLeaderError when BACKUP/CANDIDATE or GM not ready;
  *  - ready === true holds iff role === 'GM' and a NoOp entry of the current term has committed (FR-M3-06, ADR-03);
- *  - assigns gap-free strictly increasing offsets starting at 1 with non-decreasing terms;
- *  - invokes every onCommitted handler once per offset in strict offset order (re-entrant safe, error-isolated).
+ *  - assigns gap-free strictly increasing offsets starting at 1 with non-decreasing terms (role.term >= lastEntryTerm);
+ *  - delivers every committed offset 1..N exactly once in strict order to every onCommitted handler
+ *    (replaying already-committed entries on registration, re-entrant safe).
  */
 export class FakeActionLog implements ActionLogPort {
   private readonly nodeId: NodeId;
@@ -66,8 +70,28 @@ export class FakeActionLog implements ActionLogPort {
     return { offset: logEntry.offset, term: logEntry.term };
   }
 
+  /**
+   * Registers a committed-entry listener. Immediately replays any already-committed entries
+   * (offsets 1..lastApplied) in strict order so every handler sees a gap-free log starting at offset 1.
+   */
   onCommitted(handler: (entry: LogEntry) => void): void {
+    const replayEnd = this.appliedOffset;
+    const errors: unknown[] = [];
+    const prevFlushing = this.flushing;
+    this.flushing = true;
+    try {
+      for (let i = 0; i < replayEnd; i += 1) {
+        this.invokeHandler(handler, this.committed[i], errors);
+      }
+    } finally {
+      this.flushing = prevFlushing;
+    }
+
     this.commitHandlers.push(handler);
+    if (!this.flushing) {
+      this.drainApply(errors);
+    }
+    rethrowIfAny(errors);
   }
 
   onRoleChanged(handler: (info: RoleInfo) => void): void {
@@ -157,10 +181,16 @@ export class FakeActionLog implements ActionLogPort {
 
   /**
    * Test helper: simulates a committed entry arriving via replication on any role (e.g. BACKUP).
-   * Enforces non-decreasing entry terms across offsets (log matching invariant).
+   * Enforces non-decreasing entry terms and Raft's higher-term rule (FR-M3-05):
+   * seeing term > currentTerm updates term, steps down to BACKUP (ready=false), and notifies onRoleChanged.
    */
-  replicateCommitted(entry: ProposedEntry, term: number = Math.max(this.role.term, this.lastEntryTerm())): LogEntry {
+  replicateCommitted(entry: ProposedEntry, term: number = this.role.term): LogEntry {
     assertValidTerm(term, this.lastEntryTerm());
+    if (term > this.role.term) {
+      const nextLeaderId = this.role.role === 'GM' ? null : this.role.leaderId;
+      this.role = { role: 'BACKUP', term, leaderId: nextLeaderId, ready: false };
+      this.emitRoleChanged();
+    }
     return structuredClone(this.appendAndDrain(entry, term));
   }
 
@@ -198,17 +228,13 @@ export class FakeActionLog implements ActionLogPort {
     const cloned = structuredClone(entry);
     const logEntry: LogEntry = { ...cloned, term, offset };
     this.committed.push(logEntry);
-    this.drainApply();
+    const errors: unknown[] = [];
+    this.drainApply(errors);
+    rethrowIfAny(errors);
     return logEntry;
   }
 
-  /**
-   * Drains committed entries in strict offset order.
-   * Handler exceptions are isolated (and forwarded to onHandlerError if provided) so that
-   * subsequent handlers still receive the entry, queued re-entrant entries still drain,
-   * and propose() still resolves once the entry is committed.
-   */
-  private drainApply(): void {
+  private drainApply(errors: unknown[]): void {
     if (this.flushing) {
       return;
     }
@@ -218,15 +244,27 @@ export class FakeActionLog implements ActionLogPort {
         const next = this.committed[this.appliedOffset];
         this.appliedOffset = next.offset;
         for (const handler of [...this.commitHandlers]) {
-          try {
-            handler(structuredClone(next));
-          } catch (error) {
-            this.onHandlerError?.(error, structuredClone(next));
-          }
+          this.invokeHandler(handler, next, errors);
         }
       }
     } finally {
       this.flushing = false;
+    }
+  }
+
+  private invokeHandler(
+    handler: (entry: LogEntry) => void,
+    entry: LogEntry,
+    errors: unknown[],
+  ): void {
+    try {
+      handler(structuredClone(entry));
+    } catch (error) {
+      if (this.onHandlerError) {
+        this.onHandlerError(error, structuredClone(entry));
+      } else {
+        errors.push(error);
+      }
     }
   }
 }
@@ -234,5 +272,14 @@ export class FakeActionLog implements ActionLogPort {
 function assertValidTerm(term: number, minTerm: number): void {
   if (!Number.isSafeInteger(term) || term < minTerm) {
     throw new RangeError(`Term must be an integer >= ${minTerm}, got ${term}`);
+  }
+}
+
+function rethrowIfAny(errors: unknown[]): void {
+  if (errors.length === 1) {
+    throw errors[0];
+  }
+  if (errors.length > 1) {
+    throw new AggregateError(errors, 'Multiple onCommitted handlers failed');
   }
 }
