@@ -69,6 +69,7 @@ describe('UT-M9-02 LogMerger', () => {
       ]),
     );
     expect(timeline.downNodes).toEqual([]);
+    expect(timeline.warnings).toEqual([]);
     expect(
       timeline.entries.map((e) => [e.lamport, e.nodeId, e.offset, e.type]),
     ).toEqual([
@@ -193,11 +194,11 @@ describe('UT-M9-02 LogMerger', () => {
     });
 
     const emptyLogs = await merger.fetchAndMerge(makeSources(), fetchFn);
-    expect(emptyLogs).toEqual({ entries: [], downNodes: [] });
+    expect(emptyLogs).toEqual({ entries: [], downNodes: [], warnings: [] });
     expect(merger.format(emptyLogs)).toBe('');
 
     const noNodes = await merger.fetchAndMerge([], fetchFn);
-    expect(noNodes).toEqual({ entries: [], downNodes: [] });
+    expect(noNodes).toEqual({ entries: [], downNodes: [], warnings: [] });
   });
 
   it('UT-M9-02 merge attaches missing nodeId and sorts entries and downNodes without mutating inputs', () => {
@@ -223,6 +224,7 @@ describe('UT-M9-02 LogMerger', () => {
       { nodeId: 1, error: 'HTTP 503' },
       { nodeId: 4, error: 'timeout' },
     ]);
+    expect(timeline.warnings).toEqual([]);
     expect((entryWithoutNodeId as Partial<NodeLogItem>).nodeId).toBeUndefined();
   });
 
@@ -268,14 +270,73 @@ describe('UT-M9-02 LogMerger', () => {
     expect(merger.format(timeline)).toContain('node-2 down (Timeout after 500ms)');
   });
 
-  it('UT-M9-02 preserves valid entries when a node returns a mix of valid and malformed entries', async () => {
+  it('UT-M9-02 times out nodes that send HTTP 200 headers and stall the json() body while merging healthy nodes', async () => {
+    jest.useFakeTimers();
+
     const sources: NodeLogSource[] = [
+      { nodeId: 1, baseUrl: 'http://node-1:3001' },
+      { nodeId: 2, baseUrl: 'http://node-2:3002' },
+      { nodeId: 3, baseUrl: 'http://node-3:3003' },
+    ];
+
+    const fetchFn: LogFetchFn = (url) => {
+      if (url.includes('node-2')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => new Promise(() => {}),
+        });
+      }
+      if (url.includes('node-1')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [{ lamport: 2, offset: 0, term: 1, type: 'NoOp' }],
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => [{ lamport: 1, offset: 0, term: 1, type: 'GameStarted' }],
+      });
+    };
+
+    const timelinePromise = merger.fetchAndMerge(sources, fetchFn, 0, 500);
+    await jest.advanceTimersByTimeAsync(500);
+    const timeline = await timelinePromise;
+
+    expect(jest.getTimerCount()).toBe(0);
+    expect(timeline.entries.map((e) => [e.lamport, e.nodeId, e.type])).toEqual([
+      [1, 3, 'GameStarted'],
+      [2, 1, 'NoOp'],
+    ]);
+    expect(timeline.downNodes).toEqual([
+      { nodeId: 2, error: 'Timeout after 500ms' },
+    ]);
+    expect(timeline.warnings).toEqual([]);
+    expect(merger.format(timeline)).toContain('node-2 down (Timeout after 500ms)');
+  });
+
+  it('UT-M9-02 preserves valid entries and reports warnings (not downNodes) on mixed valid and malformed entries', async () => {
+    const sources: NodeLogSource[] = [
+      { nodeId: 3, baseUrl: 'http://node-3:3003' },
       { nodeId: 1, baseUrl: 'http://node-1:3001' },
       { nodeId: 2, baseUrl: 'http://node-2:3002' },
     ];
     const validEntry = { lamport: 3, offset: 1, term: 1, type: 'PhaseStarted' };
 
     const fetchFn: LogFetchFn = async (url) => {
+      if (url.includes('node-3')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [
+            { lamport: 4, offset: 0, term: 1, type: 'VoteTallied' },
+            { bad: 1 },
+            { bad: 2 },
+          ],
+        };
+      }
       if (url.includes('node-1')) {
         return {
           ok: true,
@@ -295,14 +356,19 @@ describe('UT-M9-02 LogMerger', () => {
     expect(timeline.entries).toEqual([
       { nodeId: 2, lamport: 1, offset: 0, term: 1, type: 'NoOp' },
       { nodeId: 1, lamport: 3, offset: 1, term: 1, type: 'PhaseStarted' },
+      { nodeId: 3, lamport: 4, offset: 0, term: 1, type: 'VoteTallied' },
     ]);
-    expect(timeline.downNodes).toEqual([
-      { nodeId: 1, error: 'Partial invalid entries (1 skipped)' },
+    expect(timeline.downNodes).toEqual([]);
+    expect(timeline.warnings).toEqual([
+      { nodeId: 1, skippedCount: 1 },
+      { nodeId: 3, skippedCount: 2 },
     ]);
     expect(merger.format(timeline).split('\n')).toEqual([
       '[L1] node-2 offset=0 term=1 NoOp',
       '[L3] node-1 offset=1 term=1 PhaseStarted',
-      'node-1 down (Partial invalid entries (1 skipped))',
+      '[L4] node-3 offset=0 term=1 VoteTallied',
+      'node-1 warning (skipped 1 invalid log entry(ies))',
+      'node-3 warning (skipped 2 invalid log entry(ies))',
     ]);
   });
 });

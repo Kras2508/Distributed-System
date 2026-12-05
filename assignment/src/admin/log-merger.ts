@@ -19,8 +19,8 @@ export type NodeLogSource =
 
 /** Result of fetching logs from one node. */
 export type NodeLogFetchResult =
-  | { nodeId: NodeId; ok: true; entries: NodeLogItem[]; error?: string }
-  | { nodeId: NodeId; ok: false; error: string; entries?: NodeLogItem[] };
+  | { nodeId: NodeId; ok: true; entries: NodeLogItem[]; skippedCount?: number }
+  | { nodeId: NodeId; ok: false; error: string };
 
 /** Unreachable or failed node entry in a merged timeline. */
 export interface DownNode {
@@ -28,10 +28,11 @@ export interface DownNode {
   error: string;
 }
 
-/** Combined log timeline across healthy nodes plus failed nodes. */
+/** Combined log timeline across healthy nodes, warnings, and failed nodes. */
 export interface MergedTimeline {
   entries: NodeLogItem[];
   downNodes: DownNode[];
+  warnings: Array<{ nodeId: NodeId; skippedCount: number }>;
 }
 
 /** Minimal HTTP fetch abstraction injected into `LogMerger.fetchAndMerge`. */
@@ -132,29 +133,36 @@ export class LogMerger {
   merge(results: NodeLogFetchResult[]): MergedTimeline {
     const entries: NodeLogItem[] = [];
     const downNodes: DownNode[] = [];
+    const warnings: Array<{ nodeId: NodeId; skippedCount: number }> = [];
 
     for (const result of results) {
-      if (result.entries) {
+      if (result.ok) {
         for (const entry of result.entries) {
           entries.push(normalizeEntry(entry, result.nodeId));
         }
-      }
-      if (result.error !== undefined) {
+        if (result.skippedCount && result.skippedCount > 0) {
+          warnings.push({ nodeId: result.nodeId, skippedCount: result.skippedCount });
+        }
+      } else {
         downNodes.push({ nodeId: result.nodeId, error: result.error });
       }
     }
 
     entries.sort((a, b) => a.lamport - b.lamport || a.nodeId - b.nodeId || a.offset - b.offset);
     downNodes.sort((a, b) => a.nodeId - b.nodeId);
+    warnings.sort((a, b) => a.nodeId - b.nodeId);
 
-    return { entries, downNodes };
+    return { entries, downNodes, warnings };
   }
 
-  /** Format a merged timeline into human-readable lines, including down nodes. */
+  /** Format a merged timeline into human-readable lines, including down nodes and warnings. */
   format(timeline: MergedTimeline): string {
     const lines = timeline.entries.map(formatEntryLine);
     for (const down of timeline.downNodes) {
       lines.push(`node-${down.nodeId} down (${down.error})`);
+    }
+    for (const warning of timeline.warnings ?? []) {
+      lines.push(`node-${warning.nodeId} warning (skipped ${warning.skippedCount} invalid log entry(ies))`);
     }
     return lines.join('\n');
   }
@@ -179,8 +187,8 @@ export class LogMerger {
     timeoutMs: number,
   ): Promise<NodeLogFetchResult> {
     const url = `${resolveBaseUrl(node)}/log?from=${fromOffset}`;
-    try {
-      const response = await raceWithTimeout(fetchFn(url), timeoutMs);
+    const fetchAndParse = async (): Promise<NodeLogFetchResult> => {
+      const response = await fetchFn(url);
       if (!response || typeof response.ok !== 'boolean' || typeof response.json !== 'function') {
         return { nodeId: node.nodeId, ok: false, error: 'Invalid fetch response' };
       }
@@ -212,8 +220,12 @@ export class LogMerger {
         nodeId: node.nodeId,
         ok: true,
         entries,
-        error: `Partial invalid entries (${badCount} skipped)`,
+        skippedCount: badCount,
       };
+    };
+
+    try {
+      return await raceWithTimeout(fetchAndParse(), timeoutMs);
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
       return { nodeId: node.nodeId, ok: false, error };
