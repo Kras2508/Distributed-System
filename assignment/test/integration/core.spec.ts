@@ -1,0 +1,233 @@
+import * as fs from 'node:fs/promises';
+import * as net from 'node:net';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { startCore, type Core } from '../../src/bootstrap/core';
+import type { RawClusterConfig } from '../../src/cluster/cluster-config';
+import { MetaStore } from '../../src/cluster/meta-store';
+import { LogStore } from '../../src/replication/log-store';
+import { computeStateHash, SnapshotStore } from '../../src/replication/snapshot-store';
+import type { LogEntry } from '../../src/shared/ports/action-log.port';
+import type { ProcessedResult } from '../../src/shared/ports/hooks.port';
+import type { ForwardArgs } from '../../src/shared/types/envelope';
+
+jest.setTimeout(20_000);
+
+async function reserveFreePorts(count: number): Promise<number[]> {
+  const servers: net.Server[] = [];
+  try {
+    const ports: number[] = [];
+    for (let i = 0; i < count; i++) {
+      const server = net.createServer();
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', () => {
+          server.off('error', reject);
+          resolve();
+        });
+      });
+      servers.push(server);
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') {
+        throw new Error('Failed to obtain ephemeral TCP port');
+      }
+      ports.push(addr.port);
+    }
+    return ports;
+  } finally {
+    await Promise.all(
+      servers.map((server) => new Promise<void>((resolve) => server.close(() => resolve()))),
+    );
+  }
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs: number, intervalMs = 20): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise<void>((resolve) => setTimeout(resolve, intervalMs));
+  }
+  if (!predicate()) {
+    throw new Error(`Condition not met within ${timeoutMs}ms`);
+  }
+}
+
+interface NodeHarness {
+  nodeId: number;
+  core: Core;
+  committed: LogEntry[];
+  processed: Map<string, ProcessedResult>;
+}
+
+describe('CT-08 startCore real-TCP cluster integration', () => {
+  const tempDirs: string[] = [];
+  const activeCores: Core[] = [];
+
+  afterEach(async () => {
+    const toStop = activeCores.splice(0, activeCores.length);
+    await Promise.all(toStop.map((core) => core.stop()));
+    await Promise.all(
+      tempDirs.splice(0, tempDirs.length).map((dir) => fs.rm(dir, { recursive: true, force: true })),
+    );
+  });
+
+  async function setupClusterConfig(): Promise<{ rootDir: string; configPath: string }> {
+    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'wolfnet-ct08-'));
+    tempDirs.push(rootDir);
+    const ports = await reserveFreePorts(3);
+    const rawConfig: RawClusterConfig = {
+      heartbeatMs: 40,
+      electionTimeoutMs: [150, 300],
+      rpcTimeoutMs: 300,
+      phaseDeadlineMs: { NIGHT: 5000, DAY: 5000 },
+      nodes: [1, 2, 3].map((id, idx) => ({
+        id,
+        host: '127.0.0.1',
+        wsPort: 0,
+        rpcPort: ports[idx],
+        adminPort: 0,
+      })),
+    };
+    const configPath = path.join(rootDir, 'cluster.json');
+    await fs.writeFile(configPath, JSON.stringify(rawConfig), 'utf8');
+    return { rootDir, configPath };
+  }
+
+  async function bootNode(nodeId: number, configPath: string, dataDir: string): Promise<NodeHarness> {
+    const committed: LogEntry[] = [];
+    const processed = new Map<string, ProcessedResult>();
+    const core = await startCore({
+      nodeId,
+      configPath,
+      dataDir,
+      lookupProcessed: (requestId) => processed.get(requestId),
+      stateHash: () => computeStateHash(committed.map((e) => ({ offset: e.offset, type: e.type }))),
+    });
+    activeCores.push(core);
+
+    core.actionLog.onCommitted((entry) => {
+      committed.push(entry);
+      if (entry.requestId) {
+        processed.set(entry.requestId, { offset: entry.offset, ok: true });
+      }
+    });
+
+    return { nodeId, core, committed, processed };
+  }
+
+  it('CT-08 elects 1 ready GM over real TCP, answers WhoIsGM, forwards commands, and deduplicates requestId', async () => {
+    const { rootDir, configPath } = await setupClusterConfig();
+    const nodes = await Promise.all(
+      [1, 2, 3].map((id) => bootNode(id, configPath, path.join(rootDir, `node-${id}`))),
+    );
+
+    await waitFor(() => {
+      const gms = nodes.filter((n) => {
+        const s = n.core.status();
+        return s.role === 'GM' && s.ready;
+      });
+      if (gms.length !== 1) return false;
+      const gmStatus = gms[0].core.status();
+      return nodes.every((n) => n.core.status().leaderId === gmStatus.nodeId && n.core.status().term === gmStatus.term);
+    }, 5000);
+
+    const gm = nodes.find((n) => n.core.status().role === 'GM')!;
+    const backup = nodes.find((n) => n.nodeId !== gm.nodeId)!;
+    const gmStatus = gm.core.status();
+
+    expect(gmStatus.ready).toBe(true);
+    expect(gmStatus.leaderId).toBe(gm.nodeId);
+    expect(gm.core.peers).toEqual([1, 2, 3].filter((id) => id !== gm.nodeId));
+
+    const whoIsGmReply = await backup.core.forward.whoIsGM(gm.nodeId, 1000);
+    expect(whoIsGmReply).toEqual({ leaderId: gm.nodeId, term: gmStatus.term });
+
+    const cmd: ForwardArgs = {
+      type: 'PlayerJoined',
+      requestId: 'req-ct08-1',
+      clientId: 'client-1',
+      clientSeq: 1,
+      payload: { playerId: 'p1', name: 'Alice', tokenHash: 'hash-p1' },
+    };
+
+    const forwardReply = await backup.core.forward.forward(gm.nodeId, cmd, 2000);
+    expect(forwardReply.ok).toBe(true);
+    expect(forwardReply.duplicate).toBeUndefined();
+    const committedOffset = forwardReply.offset!;
+    expect(committedOffset).toBeGreaterThanOrEqual(1);
+
+    await waitFor(
+      () => nodes.every((n) => n.core.status().lastApplied >= committedOffset && n.committed.length >= committedOffset),
+      5000,
+    );
+
+    for (const node of nodes) {
+      const offsets = node.committed.map((e) => e.offset);
+      for (let i = 0; i < offsets.length; i++) {
+        expect(offsets[i]).toBe(i + 1);
+      }
+      const entry = node.committed[committedOffset - 1];
+      expect(entry.type).toBe('PlayerJoined');
+      expect(entry.requestId).toBe('req-ct08-1');
+
+      const st = node.core.status();
+      expect(st.lastApplied).toBeGreaterThanOrEqual(committedOffset);
+      expect(st.commitOffset).toBeGreaterThanOrEqual(committedOffset);
+      expect(st.lastOffset).toBeGreaterThanOrEqual(committedOffset);
+      expect(st.lamport).toBeGreaterThan(0);
+      expect(st.stateHash).toBe(nodes[0].core.status().stateHash);
+    }
+
+    const dupReply = await backup.core.forward.forward(gm.nodeId, cmd, 2000);
+    expect(dupReply).toEqual({ ok: true, offset: committedOffset, duplicate: true });
+
+    await new Promise<void>((resolve) => setTimeout(resolve, 120));
+    const matches = gm.committed.filter((e) => e.requestId === 'req-ct08-1');
+    expect(matches).toHaveLength(1);
+    expect(gm.core.status().lastOffset).toBe(committedOffset);
+  });
+
+  it('CT-08 initializes lastApplied from snapshot and replays only post-snapshot committed entries', async () => {
+    const { rootDir, configPath } = await setupClusterConfig();
+    const dataDir = path.join(rootDir, 'node-1');
+
+    const meta = new MetaStore(dataDir);
+    const log = new LogStore(dataDir);
+    const snapshots = new SnapshotStore(dataDir);
+
+    const entries: LogEntry[] = [
+      { term: 1, offset: 1, type: 'NoOp', payload: {} },
+      {
+        term: 1,
+        offset: 2,
+        type: 'PlayerJoined',
+        requestId: 'r-1',
+        payload: { playerId: 'p1', name: 'Alice', tokenHash: 'h1' },
+      },
+      {
+        term: 1,
+        offset: 3,
+        type: 'PlayerJoined',
+        requestId: 'r-2',
+        payload: { playerId: 'p2', name: 'Bob', tokenHash: 'h2' },
+      },
+    ];
+    await log.append(entries);
+    await meta.save({ currentTerm: 1, votedFor: 1, commitOffset: 3 });
+
+    const snapState = { players: ['p1'] };
+    await snapshots.save({
+      lastIncludedOffset: 2,
+      lastIncludedTerm: 1,
+      state: snapState,
+      stateHash: computeStateHash(snapState),
+    });
+
+    const node1 = await bootNode(1, configPath, dataDir);
+
+    expect(node1.committed.map((e) => e.offset)).toEqual([3]);
+    expect(node1.core.status().lastApplied).toBe(3);
+    expect(node1.core.status().commitOffset).toBe(3);
+    expect(node1.core.status().lastOffset).toBe(3);
+  });
+});
