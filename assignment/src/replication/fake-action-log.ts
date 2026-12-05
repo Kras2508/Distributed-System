@@ -11,17 +11,21 @@ import type { NodeId } from '../shared/types/envelope';
 export interface FakeActionLogOptions {
   nodeId?: NodeId;
   initialRole?: Partial<RoleInfo>;
+  /** Optional observer invoked if an onCommitted handler throws. */
+  onHandlerError?: (error: unknown, entry: LogEntry) => void;
 }
 
 /**
  * In-memory implementation of ActionLogPort for testing and single-node game runs (KR-04a).
  * Preserves the exact behavioral contract of RaftActionLog (LSP, REVIEW.md #23):
  *  - rejects propose() with NotLeaderError when BACKUP/CANDIDATE or GM not ready;
- *  - assigns gap-free strictly increasing offsets starting at 1;
- *  - invokes onCommitted handlers once per offset in strict offset order (even under re-entrant propose).
+ *  - ready === true holds iff role === 'GM' and a NoOp entry of the current term has committed (FR-M3-06, ADR-03);
+ *  - assigns gap-free strictly increasing offsets starting at 1 with non-decreasing terms;
+ *  - invokes every onCommitted handler once per offset in strict offset order (re-entrant safe, error-isolated).
  */
 export class FakeActionLog implements ActionLogPort {
   private readonly nodeId: NodeId;
+  private readonly onHandlerError?: (error: unknown, entry: LogEntry) => void;
   private role: RoleInfo;
   private readonly committed: LogEntry[] = [];
   private appliedOffset = 0;
@@ -31,6 +35,7 @@ export class FakeActionLog implements ActionLogPort {
 
   constructor(options: FakeActionLogOptions = {}) {
     this.nodeId = options.nodeId ?? 1;
+    this.onHandlerError = options.onHandlerError;
     const init = options.initialRole ?? {};
     const role = init.role ?? 'GM';
     const term = init.term ?? 1;
@@ -40,8 +45,13 @@ export class FakeActionLog implements ActionLogPort {
     }
     const leaderId =
       init.leaderId !== undefined ? init.leaderId : role === 'GM' ? this.nodeId : null;
-    const ready = role === 'GM' ? (init.ready ?? true) : false;
-    this.role = { role, term, leaderId, ready };
+    const startReady = role === 'GM' ? (init.ready ?? true) : false;
+
+    this.role = { role, term, leaderId, ready: false };
+    if (startReady) {
+      this.appendAndDrain({ type: 'NoOp', payload: {} }, term);
+      this.role = { ...this.role, ready: true };
+    }
   }
 
   async propose(entry: ProposedEntry): Promise<ProposeResult> {
@@ -72,10 +82,15 @@ export class FakeActionLog implements ActionLogPort {
     return { ...this.role };
   }
 
-  /** Test helper: transitions node role/term/readiness and notifies onRoleChanged listeners. */
+  /**
+   * Test helper: transitions node role/term/readiness matching Raft leadership rules.
+   * Entering GM or advancing to a new term always starts with ready=false;
+   * if next.ready === true is requested, transitions through ready=false -> commitNoOp() -> ready=true.
+   */
   setRole(next: Partial<RoleInfo>): void {
+    const minTerm = Math.max(this.role.term, this.lastEntryTerm());
     const term = next.term ?? this.role.term;
-    assertValidTerm(term, this.role.term);
+    assertValidTerm(term, minTerm);
 
     const role = next.role ?? this.role.role;
     if (role !== 'GM' && next.ready === true) {
@@ -90,24 +105,92 @@ export class FakeActionLog implements ActionLogPort {
           : role === 'CANDIDATE'
             ? null
             : this.role.leaderId;
-    const ready = role === 'GM' ? (next.ready ?? this.role.ready) : false;
 
-    this.role = { role, term, leaderId, ready };
-    const snapshot = this.roleInfo();
-    for (const handler of [...this.roleHandlers]) {
-      handler(snapshot);
+    const enteredNewLeaderTerm = role === 'GM' && (this.role.role !== 'GM' || term > this.role.term);
+
+    if (role !== 'GM') {
+      this.role = { role, term, leaderId, ready: false };
+      this.emitRoleChanged();
+      return;
     }
+
+    if (enteredNewLeaderTerm) {
+      this.role = { role: 'GM', term, leaderId, ready: false };
+      this.emitRoleChanged();
+      if (next.ready === true) {
+        this.commitNoOp();
+      }
+      return;
+    }
+
+    // Staying GM in the same term
+    if (next.ready === false && this.role.ready) {
+      throw new RangeError('Cannot revert ready to false within the same GM term after NoOp commit');
+    }
+    if (next.ready === true && !this.role.ready) {
+      this.commitNoOp();
+      return;
+    }
+    this.role = { role: 'GM', term, leaderId, ready: this.role.ready };
+    this.emitRoleChanged();
   }
 
-  /** Test helper: simulates a committed entry arriving via replication on any role (e.g. BACKUP). */
-  replicateCommitted(entry: ProposedEntry, term: number = this.role.term): LogEntry {
-    assertValidTerm(term, 0);
+  /**
+   * Test helper: commits the current GM term's NoOp entry, delivers it via onCommitted,
+   * then marks the GM ready and notifies onRoleChanged (FR-M3-06, ADR-03).
+   * Idempotent if this term's NoOp has already committed.
+   */
+  commitNoOp(): LogEntry {
+    if (this.role.role !== 'GM') {
+      throw new NotLeaderError(this.role.leaderId, 'NOT_LEADER');
+    }
+    const existing = this.findTermNoOp(this.role.term);
+    if (existing) {
+      return structuredClone(existing);
+    }
+
+    const noOp = this.appendAndDrain({ type: 'NoOp', payload: {} }, this.role.term);
+    this.role = { ...this.role, ready: true };
+    this.emitRoleChanged();
+    return structuredClone(noOp);
+  }
+
+  /**
+   * Test helper: simulates a committed entry arriving via replication on any role (e.g. BACKUP).
+   * Enforces non-decreasing entry terms across offsets (log matching invariant).
+   */
+  replicateCommitted(entry: ProposedEntry, term: number = Math.max(this.role.term, this.lastEntryTerm())): LogEntry {
+    assertValidTerm(term, this.lastEntryTerm());
     return structuredClone(this.appendAndDrain(entry, term));
   }
 
   /** Test helper: returns a defensive copy of all committed log entries in offset order. */
   entries(): LogEntry[] {
     return this.committed.map((entry) => structuredClone(entry));
+  }
+
+  private lastEntryTerm(): number {
+    return this.committed.length > 0 ? this.committed[this.committed.length - 1].term : 0;
+  }
+
+  private findTermNoOp(term: number): LogEntry | undefined {
+    for (let i = this.committed.length - 1; i >= 0; i -= 1) {
+      const entry = this.committed[i];
+      if (entry.term < term) {
+        return undefined;
+      }
+      if (entry.term === term && entry.type === 'NoOp') {
+        return entry;
+      }
+    }
+    return undefined;
+  }
+
+  private emitRoleChanged(): void {
+    const snapshot = this.roleInfo();
+    for (const handler of [...this.roleHandlers]) {
+      handler(snapshot);
+    }
   }
 
   private appendAndDrain(entry: ProposedEntry, term: number): LogEntry {
@@ -119,6 +202,12 @@ export class FakeActionLog implements ActionLogPort {
     return logEntry;
   }
 
+  /**
+   * Drains committed entries in strict offset order.
+   * Handler exceptions are isolated (and forwarded to onHandlerError if provided) so that
+   * subsequent handlers still receive the entry, queued re-entrant entries still drain,
+   * and propose() still resolves once the entry is committed.
+   */
   private drainApply(): void {
     if (this.flushing) {
       return;
@@ -129,7 +218,11 @@ export class FakeActionLog implements ActionLogPort {
         const next = this.committed[this.appliedOffset];
         this.appliedOffset = next.offset;
         for (const handler of [...this.commitHandlers]) {
-          handler(structuredClone(next));
+          try {
+            handler(structuredClone(next));
+          } catch (error) {
+            this.onHandlerError?.(error, structuredClone(next));
+          }
         }
       }
     } finally {
