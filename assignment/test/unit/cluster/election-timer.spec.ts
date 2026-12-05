@@ -282,6 +282,14 @@ describe('UT-M3-04 ElectionTimer', () => {
     expect(() => noCbTimer.start('bad' as unknown as () => void)).toThrow();
 
     const nanRngTimer = new ElectionTimer({ rng: () => Number.NaN });
-    expect(() => nanRngTimer.start(() => undefined)).toThrow();
+    expect(() => nanRngTimer.start(() => undefined)).toThrow(RangeError);
+  });
+
+  it('UT-M3-04-11 throws RangeError when rng() returns out-of-range values outside [0, 1)', () => {
+    for (const badSample of [-0.01, 1, 2, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const timer = new ElectionTimer({ rng: () => badSample });
+      expect(() => timer.start(() => undefined)).toThrow(RangeError);
+      expect(timer.isRunning()).toBe(false);
+    }
   });
 });

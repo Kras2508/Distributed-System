@@ -126,11 +126,10 @@ export class ElectionTimer {
 
   private randomTimeout(): number {
     const sample = this.rng();
-    if (!Number.isFinite(sample)) {
-      throw new Error(`ElectionTimer rng() must return a finite number, got ${sample}`);
+    if (!Number.isFinite(sample) || sample < 0 || sample >= 1) {
+      throw new RangeError(`ElectionTimer rng() must return a finite number in [0, 1), got ${sample}`);
     }
     const span = this.maxMs - this.minMs + 1;
-    const raw = Math.floor(sample * span) + this.minMs;
-    return Math.min(this.maxMs, Math.max(this.minMs, raw));
+    return Math.floor(sample * span) + this.minMs;
   }
 }
