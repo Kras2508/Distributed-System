@@ -33,7 +33,7 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
-| ☐ | `KR-01a` LamportClock + interface `LogicalClock` — **giao trước trưa 3/12** | 1 | UT-M5-01 |
+| ☑ | `KR-01a` LamportClock + interface `LogicalClock` — **giao trước trưa 3/12** | 1 | UT-M5-01 |
 | ☐ | `KR-01b` Logger pino gắn `{nodeId, term, lamport}` | 1 | UT-M5-01 |
 
 ## KR-02 · GameState + apply + hash — 3–4/12 ⭐
