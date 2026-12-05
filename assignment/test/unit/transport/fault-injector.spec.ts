@@ -173,17 +173,17 @@ describe('UT-M1-05 FaultInjector', () => {
   it('UT-M1-05 invalid inputs throw RangeError', () => {
     const fi = new FaultInjector();
 
-    expect(() => fi.setDrop(-1)).toThrow();
-    expect(() => fi.setDrop(101)).toThrow();
-    expect(() => fi.setDrop(Number.NaN)).toThrow();
-    expect(() => fi.setDrop(Number.POSITIVE_INFINITY)).toThrow();
+    expect(() => fi.setDrop(-1)).toThrow(RangeError);
+    expect(() => fi.setDrop(101)).toThrow(RangeError);
+    expect(() => fi.setDrop(Number.NaN)).toThrow(RangeError);
+    expect(() => fi.setDrop(Number.POSITIVE_INFINITY)).toThrow(RangeError);
 
-    expect(() => fi.setDelay(-0.1)).toThrow();
-    expect(() => fi.setDelay(Number.NaN)).toThrow();
-    expect(() => fi.setDelay(Number.POSITIVE_INFINITY)).toThrow();
+    expect(() => fi.setDelay(-0.1)).toThrow(RangeError);
+    expect(() => fi.setDelay(Number.NaN)).toThrow(RangeError);
+    expect(() => fi.setDelay(Number.POSITIVE_INFINITY)).toThrow(RangeError);
 
-    expect(() => fi.pause(-1)).toThrow();
-    expect(() => fi.pause(Number.NaN)).toThrow();
-    expect(() => fi.pause(Number.POSITIVE_INFINITY)).toThrow();
+    expect(() => fi.pause(-1)).toThrow(RangeError);
+    expect(() => fi.pause(Number.NaN)).toThrow(RangeError);
+    expect(() => fi.pause(Number.POSITIVE_INFINITY)).toThrow(RangeError);
   });
 });
