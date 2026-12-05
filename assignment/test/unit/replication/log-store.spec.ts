@@ -105,7 +105,7 @@ describe('LogStore', () => {
     const e2 = makeEntry(2, 1);
     await fs.writeFile(
       logPath,
-      `${JSON.stringify(e1)}\n${JSON.stringify(e2)}\n{"offset":3,"term":2,"type":"CastVo\n\n`,
+      `${JSON.stringify(e1)}\n${JSON.stringify(e2)}\n{"offset":3,"term":2,"type":"CastVo`,
       'utf8',
     );
 
@@ -152,6 +152,37 @@ describe('LogStore', () => {
 
     await fs.writeFile(logPath, `${JSON.stringify(e1)}\n${JSON.stringify(makeEntry(3, 1))}\n`, 'utf8');
     await expect(store.load()).rejects.toThrow(/Non-sequential log offset/);
+  });
+
+  it('UT-M4-01 load repairs valid last line missing trailing newline so subsequent append and reload succeed', async () => {
+    const dir = await createTempDir();
+    const logPath = path.join(dir, 'log.jsonl');
+    const e1 = makeEntry(1, 1);
+    const e2 = makeEntry(2, 1);
+
+    await fs.writeFile(logPath, JSON.stringify(e1), 'utf8');
+
+    const store = new LogStore(dir);
+    await store.load();
+    expect(store.slice(1)).toEqual([e1]);
+    expect((await fs.readFile(logPath, 'utf8')).endsWith('\n')).toBe(true);
+
+    await store.append([e2]);
+
+    const reloaded = new LogStore(dir);
+    await reloaded.load();
+    expect(reloaded.slice(1)).toEqual([e1, e2]);
+  });
+
+  it('UT-M4-01 load throws Corrupt JSON when corrupt last line ends with trailing newline', async () => {
+    const dir = await createTempDir();
+    const logPath = path.join(dir, 'log.jsonl');
+    const e1 = makeEntry(1, 1);
+
+    await fs.writeFile(logPath, `${JSON.stringify(e1)}\n{corrupt}\n`, 'utf8');
+
+    const store = new LogStore(dir);
+    await expect(store.load()).rejects.toThrow(/Corrupt JSON/);
   });
 
   it('UT-M4-01 truncateFrom in middle, full wipe at 1, and no-op above lastOffset persist across reload', async () => {

@@ -105,6 +105,7 @@ export class LogStore {
         throw err;
       }
 
+      const endsWithNewline = raw.endsWith('\n');
       const lines = raw.split(/\r?\n/);
       while (lines.length > 0 && lines[lines.length - 1].trim() === '') {
         lines.pop();
@@ -119,7 +120,7 @@ export class LogStore {
         try {
           parsed = JSON.parse(lines[i]);
         } catch (err) {
-          if (isLast) {
+          if (isLast && !endsWithNewline) {
             hadPartialTail = true;
             break;
           }
@@ -128,7 +129,7 @@ export class LogStore {
         loaded.push(assertValidEntry(parsed, i + 1));
       }
 
-      if (hadPartialTail || (loaded.length > 0 && !raw.endsWith('\n'))) {
+      if (hadPartialTail || (loaded.length > 0 && !endsWithNewline)) {
         await this.writeEntriesAtomic(loaded);
       }
       this.entries = loaded;
