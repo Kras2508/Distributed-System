@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { LogEntry } from '../../../src/shared/ports/action-log.port';
-import { LogStore, type FsFileHandle, type FsOps } from '../../../src/replication/log-store';
+import { defaultFsOps, LogStore, type FsFileHandle, type FsOps } from '../../../src/replication/log-store';
 
 function makeEntry(offset: number, term: number, targetId = `p${offset}`): LogEntry<'CastVote'> {
   return {
@@ -247,6 +247,7 @@ describe('LogStore', () => {
       'writeFile:log.jsonl',
       'sync:log.jsonl:lastOffset=0',
       'close:log.jsonl:lastOffset=0',
+      `fsyncDir:${dataDir}:lastOffset=0`,
     ]);
     expect(store.lastOffset()).toBe(2);
 
@@ -290,5 +291,176 @@ describe('LogStore', () => {
     await expect(store.append([makeEntry(1, 1)])).rejects.toThrow('disk full');
     expect(closed).toBe(true);
     expect(store.lastOffset()).toBe(0);
+  });
+
+  it('UT-M4-01 concurrent append calls are serialized so second sees updated offset and rejects cleanly', async () => {
+    const dir = await createTempDir();
+    let syncCount = 0;
+    let markFirstSyncEntered!: () => void;
+    const firstSyncEntered = new Promise<void>((resolve) => {
+      markFirstSyncEntered = resolve;
+    });
+    let releaseFirstSync!: () => void;
+    const firstSyncGate = new Promise<void>((resolve) => {
+      releaseFirstSync = resolve;
+    });
+
+    const wrappedFs: FsOps = {
+      ...defaultFsOps,
+      async open(filePath, flags) {
+        const fh = await defaultFsOps.open(filePath, flags);
+        return {
+          writeFile: (data, enc) => fh.writeFile(data, enc),
+          async sync() {
+            syncCount++;
+            if (syncCount === 1) {
+              markFirstSyncEntered();
+              await firstSyncGate;
+            }
+            await fh.sync();
+          },
+          close: () => fh.close(),
+        };
+      },
+    };
+
+    const store = new LogStore(dir, wrappedFs);
+    await store.load();
+
+    const e1 = makeEntry(1, 1);
+    const settledPromise = Promise.allSettled([store.append([e1]), store.append([e1])]);
+
+    await firstSyncEntered;
+    expect(store.lastOffset()).toBe(0);
+    releaseFirstSync();
+
+    const [first, second] = await settledPromise;
+    expect(first.status).toBe('fulfilled');
+    expect(second.status).toBe('rejected');
+    if (second.status === 'rejected') {
+      expect((second.reason as Error).message).toMatch(/Non-sequential log offset/);
+    }
+
+    const reloaded = new LogStore(dir);
+    await reloaded.load();
+    expect(reloaded.slice(1)).toEqual([e1]);
+  });
+
+  it('UT-M4-01 concurrent truncateFrom and append are serialized so append runs after rename finishes', async () => {
+    const dir = await createTempDir();
+    const events: string[] = [];
+    let markRenameEntered!: () => void;
+    const renameEntered = new Promise<void>((resolve) => {
+      markRenameEntered = resolve;
+    });
+    let releaseRename!: () => void;
+    const renameGate = new Promise<void>((resolve) => {
+      releaseRename = resolve;
+    });
+
+    const wrappedFs: FsOps = {
+      ...defaultFsOps,
+      async open(filePath, flags) {
+        events.push(`open:${path.basename(filePath)}:${flags}`);
+        return defaultFsOps.open(filePath, flags);
+      },
+      async rename(oldPath, newPath) {
+        events.push(`rename:start:${path.basename(oldPath)}->${path.basename(newPath)}`);
+        markRenameEntered();
+        await renameGate;
+        await defaultFsOps.rename(oldPath, newPath);
+        events.push(`rename:end:${path.basename(oldPath)}->${path.basename(newPath)}`);
+      },
+    };
+
+    const store = new LogStore(dir, wrappedFs);
+    await store.load();
+    const e1 = makeEntry(1, 1);
+    const e2Old = makeEntry(2, 1, 'old-p2');
+    const e3Old = makeEntry(3, 1, 'old-p3');
+    await store.append([e1, e2Old, e3Old]);
+    events.length = 0;
+
+    const e2New = makeEntry(2, 2, 'new-p2');
+    const concurrent = Promise.all([store.truncateFrom(2), store.append([e2New])]);
+
+    await renameEntered;
+    expect(events).not.toContain('open:log.jsonl:a');
+    releaseRename();
+    await concurrent;
+
+    const renameEndIdx = events.indexOf('rename:end:log.jsonl.tmp->log.jsonl');
+    const appendOpenIdx = events.indexOf('open:log.jsonl:a');
+    expect(renameEndIdx).toBeGreaterThanOrEqual(0);
+    expect(appendOpenIdx).toBeGreaterThan(renameEndIdx);
+
+    expect(store.slice(1)).toEqual([e1, e2New]);
+    const reloaded = new LogStore(dir);
+    await reloaded.load();
+    expect(reloaded.slice(1)).toEqual([e1, e2New]);
+  });
+
+  it('UT-M4-01 mid-append sync failure reconciles disk so retry append and fresh load succeed cleanly', async () => {
+    const dir = await createTempDir();
+    let failNextAppendSync = true;
+
+    const wrappedFs: FsOps = {
+      ...defaultFsOps,
+      async open(filePath, flags) {
+        const fh = await defaultFsOps.open(filePath, flags);
+        return {
+          writeFile: (data, enc) => fh.writeFile(data, enc),
+          async sync() {
+            if (failNextAppendSync && flags === 'a') {
+              failNextAppendSync = false;
+              throw new Error('simulated mid-append sync failure');
+            }
+            await fh.sync();
+          },
+          close: () => fh.close(),
+        };
+      },
+    };
+
+    const store = new LogStore(dir, wrappedFs);
+    await store.load();
+
+    const e1 = makeEntry(1, 1);
+    await expect(store.append([e1])).rejects.toThrow('simulated mid-append sync failure');
+    expect(store.lastOffset()).toBe(0);
+
+    const beforeRetry = new LogStore(dir);
+    await beforeRetry.load();
+    expect(beforeRetry.slice(1)).toEqual([]);
+
+    await store.append([e1]);
+    expect(store.lastOffset()).toBe(1);
+
+    const reloaded = new LogStore(dir);
+    await reloaded.load();
+    expect(reloaded.slice(1)).toEqual([e1]);
+  });
+
+  it('UT-M4-01 initial append creating log.jsonl calls fsyncDir on dataDir once', async () => {
+    const dir = await createTempDir();
+    const fsyncDirCalls: string[] = [];
+
+    const spyFs: FsOps = {
+      ...defaultFsOps,
+      async fsyncDir(dirPath) {
+        fsyncDirCalls.push(dirPath);
+        await defaultFsOps.fsyncDir(dirPath);
+      },
+    };
+
+    const store = new LogStore(dir, spyFs);
+    await store.load();
+    expect(fsyncDirCalls).toEqual([]);
+
+    await store.append([makeEntry(1, 1)]);
+    expect(fsyncDirCalls).toEqual([dir]);
+
+    await store.append([makeEntry(2, 1)]);
+    expect(fsyncDirCalls).toEqual([dir]);
   });
 });

@@ -69,6 +69,8 @@ export class LogStore {
   private readonly logPath: string;
   private readonly tmpPath: string;
   private entries: LogEntry[] = [];
+  private fileExistsOnDisk = false;
+  private opChain: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly dataDir: string,
@@ -78,59 +80,83 @@ export class LogStore {
     this.tmpPath = path.join(dataDir, 'log.jsonl.tmp');
   }
 
+  private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.opChain.then(() => fn());
+    this.opChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
   async load(): Promise<void> {
-    let raw: string;
-    try {
-      raw = await this.fs.readFile(this.logPath, 'utf8');
-    } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
-        this.entries = [];
-        return;
-      }
-      throw err;
-    }
-
-    const lines = raw.split(/\r?\n/);
-    while (lines.length > 0 && lines[lines.length - 1].trim() === '') {
-      lines.pop();
-    }
-
-    const loaded: LogEntry[] = [];
-    let hadPartialTail = false;
-
-    for (let i = 0; i < lines.length; i++) {
-      const isLast = i === lines.length - 1;
-      let parsed: unknown;
+    return this.runSerialized(async () => {
+      let raw: string;
       try {
-        parsed = JSON.parse(lines[i]);
-      } catch (err) {
-        if (isLast) {
-          hadPartialTail = true;
-          break;
+        raw = await this.fs.readFile(this.logPath, 'utf8');
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+          this.entries = [];
+          this.fileExistsOnDisk = false;
+          return;
         }
-        throw new Error(`Corrupt JSON in log at line ${i + 1}: ${(err as Error).message}`);
+        throw err;
       }
-      loaded.push(assertValidEntry(parsed, i + 1));
-    }
 
-    if (hadPartialTail || (loaded.length > 0 && !raw.endsWith('\n'))) {
-      await this.writeEntriesAtomic(loaded);
-    }
-    this.entries = loaded;
+      const lines = raw.split(/\r?\n/);
+      while (lines.length > 0 && lines[lines.length - 1].trim() === '') {
+        lines.pop();
+      }
+
+      const loaded: LogEntry[] = [];
+      let hadPartialTail = false;
+
+      for (let i = 0; i < lines.length; i++) {
+        const isLast = i === lines.length - 1;
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(lines[i]);
+        } catch (err) {
+          if (isLast) {
+            hadPartialTail = true;
+            break;
+          }
+          throw new Error(`Corrupt JSON in log at line ${i + 1}: ${(err as Error).message}`);
+        }
+        loaded.push(assertValidEntry(parsed, i + 1));
+      }
+
+      if (hadPartialTail || (loaded.length > 0 && !raw.endsWith('\n'))) {
+        await this.writeEntriesAtomic(loaded);
+      }
+      this.entries = loaded;
+      this.fileExistsOnDisk = true;
+    });
   }
 
   async append(entries: LogEntry[]): Promise<void> {
-    if (entries.length === 0) return;
+    return this.runSerialized(async () => {
+      if (entries.length === 0) return;
 
-    let expectedOffset = this.lastOffset() + 1;
-    for (const entry of entries) {
-      assertValidEntry(entry, expectedOffset);
-      expectedOffset++;
-    }
+      let expectedOffset = this.lastOffset() + 1;
+      for (const entry of entries) {
+        assertValidEntry(entry, expectedOffset);
+        expectedOffset++;
+      }
 
-    const data = entries.map((e) => `${JSON.stringify(e)}\n`).join('');
-    await this.writeToFile(this.logPath, 'a', data);
-    this.entries.push(...entries);
+      const data = entries.map((e) => `${JSON.stringify(e)}\n`).join('');
+      try {
+        await this.writeToFile(this.logPath, 'a', data);
+        if (!this.fileExistsOnDisk) {
+          await this.fs.fsyncDir(this.dataDir);
+          this.fileExistsOnDisk = true;
+        }
+      } catch (err) {
+        await this.writeEntriesAtomic(this.entries).catch(() => undefined);
+        throw err;
+      }
+      this.entries.push(...entries);
+    });
   }
 
   get(offset: number): LogEntry | undefined {
@@ -164,14 +190,16 @@ export class LogStore {
   }
 
   async truncateFrom(offset: number): Promise<void> {
-    if (!Number.isInteger(offset) || offset < 1) {
-      throw new Error(`Invalid truncate offset: ${offset}`);
-    }
-    if (offset > this.entries.length) return;
+    return this.runSerialized(async () => {
+      if (!Number.isInteger(offset) || offset < 1) {
+        throw new Error(`Invalid truncate offset: ${offset}`);
+      }
+      if (offset > this.entries.length) return;
 
-    const surviving = this.entries.slice(0, offset - 1);
-    await this.writeEntriesAtomic(surviving);
-    this.entries = surviving;
+      const surviving = this.entries.slice(0, offset - 1);
+      await this.writeEntriesAtomic(surviving);
+      this.entries = surviving;
+    });
   }
 
   private async writeEntriesAtomic(entries: LogEntry[]): Promise<void> {
@@ -179,6 +207,7 @@ export class LogStore {
     await this.writeToFile(this.tmpPath, 'w', content);
     await this.fs.rename(this.tmpPath, this.logPath);
     await this.fs.fsyncDir(this.dataDir);
+    this.fileExistsOnDisk = true;
   }
 
   private async writeToFile(filePath: string, flags: string, content: string): Promise<void> {
