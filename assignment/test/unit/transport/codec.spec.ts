@@ -170,10 +170,10 @@ describe('UT-M1-01 LengthPrefixCodec & LengthPrefixDecoder', () => {
     }
 
     expect(caught).toBeInstanceOf(CodecError);
-    expect((caught as CodecError).partialFrames).toEqual([validA]);
+    expect((caught as CodecError).partialFrames).toEqual([validA, validC]);
 
-    // Trailing validC was kept in buffer past frameEnd, so pushing validD yields [validC, validD]
-    expect(decoder.push(codec.encode(validD))).toEqual([validC, validD]);
+    // Trailing validC was returned in partialFrames, leaving buffer empty for validD
+    expect(decoder.push(codec.encode(validD))).toEqual([validD]);
 
     // FrameTooLargeError mid-chunk is a framing desync: preserves partialFrames and clears buffer
     const overHeader = Buffer.allocUnsafe(4);
@@ -223,8 +223,38 @@ describe('UT-M1-01 LengthPrefixCodec & LengthPrefixDecoder', () => {
       splitErr = err;
     }
     expect(splitErr).toBeInstanceOf(CodecError);
-    expect((splitErr as CodecError).partialFrames).toEqual([]);
-    expect(decoder.push(codec.encode(validD))).toEqual([validC, validD]);
+    expect((splitErr as CodecError).partialFrames).toEqual([validC]);
+    expect(decoder.push(codec.encode(validD))).toEqual([validD]);
+  });
+
+  it('UT-M1-01 preserves first body error, multiple trailing frames, and trailing incomplete bytes', () => {
+    const codec = new LengthPrefixCodec();
+    const decoder = new LengthPrefixDecoder();
+    const validA = makeEnvelope({ requestId: '1-501', payload: { seq: 'A' } });
+    const validD = makeEnvelope({ requestId: '1-504', payload: { seq: 'D' } });
+    const validE = makeEnvelope({ requestId: '1-505', payload: { seq: 'E' } });
+    const encodedE = codec.encode(validE);
+    const splitE = Math.floor(encodedE.length / 2);
+
+    const chunk = Buffer.concat([
+      codec.encode(validA),
+      rawFrame('{broken-json'),
+      rawFrame(JSON.stringify({ type: 'UnknownType' })),
+      codec.encode(validD),
+      encodedE.subarray(0, splitE),
+    ]);
+
+    let caught: unknown;
+    try {
+      decoder.push(chunk);
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(CodecError);
+    expect((caught as CodecError).message).toContain('Malformed JSON frame');
+    expect((caught as CodecError).partialFrames).toEqual([validA, validD]);
+    expect(decoder.push(encodedE.subarray(splitE))).toEqual([validE]);
   });
 
   it('UT-M1-01 accepts an envelope of exact MAX_FRAME_BYTES and rejects MAX_FRAME_BYTES + 1', () => {
