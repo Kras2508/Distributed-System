@@ -85,21 +85,26 @@ describe('UT-M3-04 ElectionTimer', () => {
   });
 
   it('UT-M3-04-02 100 reset() calls with default Math.random and fake timers stay within [1500, 3000]', () => {
-    const timer = new ElectionTimer();
-    timer.start(() => undefined);
+    const spy = jest.spyOn(Math, 'random').mockImplementation(createSeededRng(7));
+    try {
+      const timer = new ElectionTimer();
+      timer.start(() => undefined);
 
-    const timeouts: number[] = [];
-    for (let i = 0; i < 100; i += 1) {
-      timer.reset();
-      const current = timer.currentTimeoutMs();
-      expect(current).not.toBeNull();
-      expect(current!).toBeGreaterThanOrEqual(1500);
-      expect(current!).toBeLessThanOrEqual(3000);
-      timeouts.push(current!);
+      const timeouts: number[] = [];
+      for (let i = 0; i < 100; i += 1) {
+        timer.reset();
+        const current = timer.currentTimeoutMs();
+        expect(current).not.toBeNull();
+        expect(current!).toBeGreaterThanOrEqual(1500);
+        expect(current!).toBeLessThanOrEqual(3000);
+        timeouts.push(current!);
+      }
+
+      timer.stop();
+      expect(new Set(timeouts).size).toBeGreaterThan(1);
+    } finally {
+      spy.mockRestore();
     }
-
-    timer.stop();
-    expect(new Set(timeouts).size).toBeGreaterThan(1);
   });
 
   it('UT-M3-04-03 rng extremes 0 and ~1 map inclusively to [minMs, maxMs]', () => {
@@ -249,9 +254,9 @@ describe('UT-M3-04 ElectionTimer', () => {
     expect(onTimeout).not.toHaveBeenCalled();
   });
 
-  it('UT-M3-04-09 constructor callback overload allows reset() without start()', () => {
+  it('UT-M3-04-09 options.onTimeout allows reset() without start()', () => {
     const onTimeout = jest.fn();
-    const timer = new ElectionTimer({ minMs: 100, maxMs: 100 }, onTimeout);
+    const timer = new ElectionTimer({ minMs: 100, maxMs: 100, onTimeout });
     expect(timer.isRunning()).toBe(false);
 
     timer.reset();

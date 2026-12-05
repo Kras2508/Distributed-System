@@ -42,7 +42,7 @@ export class ElectionTimer {
   private timeoutMs: number | null = null;
   private generation = 0;
 
-  constructor(options: ElectionTimerOptions = {}, onTimeout?: () => void) {
+  constructor(options: ElectionTimerOptions = {}) {
     const minMs = options.minMs ?? DEFAULT_MIN_MS;
     const maxMs = options.maxMs ?? DEFAULT_MAX_MS;
     if (!Number.isFinite(minMs) || !Number.isFinite(maxMs) || minMs <= 0 || minMs > maxMs) {
@@ -59,7 +59,7 @@ export class ElectionTimer {
       throw new Error('ElectionTimer scheduler must provide setTimeout and clearTimeout');
     }
 
-    const callback = onTimeout ?? options.onTimeout ?? null;
+    const callback = options.onTimeout ?? null;
     if (callback !== null && typeof callback !== 'function') {
       throw new Error('ElectionTimer onTimeout callback must be a function');
     }
