@@ -28,47 +28,29 @@ export interface SnapshotStoreDeps {
 
 const WIN_IGNORED_FSYNC_DIR_CODES = new Set(['EISDIR', 'EPERM', 'EINVAL', 'EBADF']);
 
-function compareStrings(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
+const compareStrings = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 function compareCanonicalKeys(a: unknown, b: unknown): number {
-  if (typeof a === 'string' && typeof b === 'string') {
-    return compareStrings(a, b);
-  }
-  return compareStrings(canonicalJson(a), canonicalJson(b));
+  return typeof a === 'string' && typeof b === 'string'
+    ? compareStrings(a, b)
+    : compareStrings(canonicalJson(a), canonicalJson(b));
 }
 
-function isOmittedProperty(value: unknown): boolean {
-  return value === undefined || typeof value === 'function' || typeof value === 'symbol';
-}
+const isOmittedProperty = (v: unknown): boolean =>
+  v === undefined || typeof v === 'function' || typeof v === 'symbol';
 
 /**
  * Serializes any JSON-compatible value (plus Map and Set) into a deterministic
  * canonical JSON string with lexicographically sorted object keys and Map entries.
  */
 export function canonicalJson(value: unknown): string {
-  if (value === null || value === undefined || typeof value === 'function' || typeof value === 'symbol') {
-    return 'null';
-  }
-  if (typeof value === 'boolean') {
-    return value ? 'true' : 'false';
-  }
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? JSON.stringify(value) : 'null';
-  }
-  if (typeof value === 'string') {
-    return JSON.stringify(value);
-  }
-  if (typeof value === 'bigint') {
-    return JSON.stringify(value.toString());
-  }
-  if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? 'null' : JSON.stringify(value.toISOString());
-  }
-  if (Array.isArray(value)) {
-    return '[' + value.map((item) => canonicalJson(item)).join(',') + ']';
-  }
+  if (value === null || value === undefined || typeof value === 'function' || typeof value === 'symbol') return 'null';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number') return Number.isFinite(value) ? JSON.stringify(value) : 'null';
+  if (typeof value === 'string') return JSON.stringify(value);
+  if (typeof value === 'bigint') return JSON.stringify(value.toString());
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? 'null' : JSON.stringify(value.toISOString());
+  if (Array.isArray(value)) return '[' + value.map((item) => canonicalJson(item)).join(',') + ']';
   if (value instanceof Map) {
     const entries = Array.from(value.entries()).sort(([ka], [kb]) => compareCanonicalKeys(ka, kb));
     return '[' + entries.map(([k, v]) => `[${canonicalJson(k)},${canonicalJson(v)}]`).join(',') + ']';
@@ -78,18 +60,20 @@ export function canonicalJson(value: unknown): string {
     return '[' + items.join(',') + ']';
   }
   const obj = value as Record<string, unknown> & { toJSON?: () => unknown };
-  if (typeof obj.toJSON === 'function') {
-    return canonicalJson(obj.toJSON());
-  }
-  const keys = Object.keys(obj)
-    .filter((k) => !isOmittedProperty(obj[k]))
-    .sort(compareStrings);
+  if (typeof obj.toJSON === 'function') return canonicalJson(obj.toJSON());
+  const keys = Object.keys(obj).filter((k) => !isOmittedProperty(obj[k])).sort(compareStrings);
   return '{' + keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',') + '}';
 }
 
 /** Computes SHA-256 hex digest of `canonicalJson(state)`. */
 export function computeStateHash(state: unknown): string {
   return crypto.createHash('sha256').update(canonicalJson(state)).digest('hex');
+}
+
+function defaultVerifyHash(state: unknown, hash: string): boolean {
+  return typeof state === 'string'
+    ? crypto.createHash('sha256').update(state).digest('hex') === hash
+    : computeStateHash(state) === hash;
 }
 
 function getErrnoCode(err: unknown): string | undefined {
@@ -100,69 +84,87 @@ function getErrnoCode(err: unknown): string | undefined {
   return undefined;
 }
 
-function isNonNegativeInt(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
-}
-
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0;
-}
+const isNonNegativeInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+const isNonEmptyString = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
 
 function isValidSnapshotData(value: unknown): value is SnapshotData {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const record = value as Record<string, unknown>;
-  return (
-    isNonNegativeInt(record.lastIncludedOffset) &&
-    isNonNegativeInt(record.lastIncludedTerm) &&
-    isNonEmptyString(record.stateHash) &&
-    'state' in record &&
-    record.state !== undefined
-  );
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const r = value as Record<string, unknown>;
+  return isNonNegativeInt(r.lastIncludedOffset) && isNonNegativeInt(r.lastIncludedTerm) && isNonEmptyString(r.stateHash) && 'state' in r && r.state !== undefined;
 }
 
-/** Ensures `value` is plain JSON-compatible data without cycles or lossy runtime types. */
-export function assertJsonSerializableState(value: unknown, seen: Set<object> = new Set()): void {
-  if (value === null || typeof value === 'boolean' || typeof value === 'string') return;
+function encodeSnapshotState(value: unknown, seen: Set<object> = new Set()): unknown {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
   if (typeof value === 'number') {
-    if (!Number.isFinite(value)) throw new Error('Invalid snapshot state: non-finite number is not JSON-serializable');
-    return;
+    if (!Number.isFinite(value)) throw new Error('Invalid snapshot state: non-finite number is not supported');
+    return value;
   }
-  if (typeof value !== 'object') throw new Error(`Invalid snapshot state: ${typeof value} is not JSON-serializable`);
-  if (seen.has(value)) throw new Error('Invalid snapshot state: circular reference is not JSON-serializable');
-  if (value instanceof Map || value instanceof Set || value instanceof Date) {
-    throw new Error(`Invalid snapshot state: ${value.constructor.name} is not JSON-serializable`);
-  }
-  if (typeof (value as { toJSON?: unknown }).toJSON === 'function') {
-    throw new Error('Invalid snapshot state: object with toJSON() is not JSON-serializable');
-  }
-  const proto = Object.getPrototypeOf(value) as object | null;
-  if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) {
-    const name = (value as { constructor?: { name?: string } }).constructor?.name || 'non-plain object';
-    throw new Error(`Invalid snapshot state: ${name} is not JSON-serializable`);
-  }
+  if (typeof value !== 'object') throw new Error(`Invalid snapshot state: ${typeof value} is not supported`);
+  if (seen.has(value)) throw new Error('Invalid snapshot state: circular reference is not supported');
   seen.add(value);
   try {
-    if (Array.isArray(value)) {
-      for (let i = 0; i < value.length; i += 1) assertJsonSerializableState(value[i], seen);
-    } else {
-      const record = value as Record<string, unknown>;
-      for (const key of Object.keys(record)) {
-        if (record[key] !== undefined) assertJsonSerializableState(record[key], seen);
-      }
+    if (value instanceof Map) {
+      return {
+        __wolfType: 'Map',
+        entries: Array.from(value.entries(), ([k, v]) => [encodeSnapshotState(k, seen), encodeSnapshotState(v, seen)]),
+      };
     }
+    if (value instanceof Set) {
+      return { __wolfType: 'Set', values: Array.from(value.values(), (v) => encodeSnapshotState(v, seen)) };
+    }
+    if (typeof (value as { toJSON?: unknown }).toJSON === 'function') {
+      throw new Error('Invalid snapshot state: object with toJSON() is not supported');
+    }
+    if (Array.isArray(value)) {
+      const out: unknown[] = [];
+      for (let i = 0; i < value.length; i += 1) out.push(encodeSnapshotState(value[i], seen));
+      return out;
+    }
+    const proto = Object.getPrototypeOf(value) as object | null;
+    if (proto !== Object.prototype && proto !== null) {
+      const name = (value as { constructor?: { name?: string } }).constructor?.name || 'non-plain object';
+      throw new Error(`Invalid snapshot state: ${name} is not supported`);
+    }
+    const record = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(record)) {
+      if (record[key] !== undefined) out[key] = encodeSnapshotState(record[key], seen);
+    }
+    return out;
   } finally {
     seen.delete(value);
   }
 }
 
-function validateSnapshotForSave(snapshot: SnapshotData): void {
+function decodeSnapshotState(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => decodeSnapshotState(item));
+  if (typeof value === 'object' && value !== null) {
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record);
+    if (
+      keys.length === 2 &&
+      record.__wolfType === 'Map' &&
+      Array.isArray(record.entries) &&
+      record.entries.every((e) => Array.isArray(e) && e.length === 2)
+    ) {
+      return new Map(record.entries.map(([k, v]) => [decodeSnapshotState(k), decodeSnapshotState(v)]));
+    }
+    if (keys.length === 2 && record.__wolfType === 'Set' && Array.isArray(record.values)) {
+      return new Set(record.values.map((v) => decodeSnapshotState(v)));
+    }
+    const out: Record<string, unknown> = {};
+    for (const key of keys) out[key] = decodeSnapshotState(record[key]);
+    return out;
+  }
+  return value;
+}
+
+function validateSnapshotForSave(snapshot: SnapshotData): unknown {
   if (!isNonNegativeInt(snapshot.lastIncludedOffset)) throw new Error(`Invalid snapshot lastIncludedOffset: ${String(snapshot.lastIncludedOffset)}`);
   if (!isNonNegativeInt(snapshot.lastIncludedTerm)) throw new Error(`Invalid snapshot lastIncludedTerm: ${String(snapshot.lastIncludedTerm)}`);
   if (!isNonEmptyString(snapshot.stateHash)) throw new Error('Invalid snapshot stateHash: must be a non-empty string');
   if (snapshot.state === undefined) throw new Error('Invalid snapshot state: must not be undefined');
-  assertJsonSerializableState(snapshot.state);
+  return encodeSnapshotState(snapshot.state);
 }
 
 async function fsyncDirectoryReal(dirPath: string): Promise<void> {
@@ -172,14 +174,10 @@ async function fsyncDirectoryReal(dirPath: string): Promise<void> {
     await dh.sync();
   } catch (err: unknown) {
     const code = getErrnoCode(err);
-    if (process.platform === 'win32' && code !== undefined && WIN_IGNORED_FSYNC_DIR_CODES.has(code)) {
-      return;
-    }
+    if (process.platform === 'win32' && code !== undefined && WIN_IGNORED_FSYNC_DIR_CODES.has(code)) return;
     throw err;
   } finally {
-    if (dh !== undefined) {
-      await dh.close().catch(() => undefined);
-    }
+    if (dh !== undefined) await dh.close().catch(() => undefined);
   }
 }
 
@@ -214,15 +212,12 @@ export class SnapshotStore implements SnapshotPort {
     this.snapshotPath = path.join(dataDir, 'snapshot.json');
     this.tmpPath = path.join(dataDir, 'snapshot.json.tmp');
     this.fs = deps?.fs ?? createRealSnapshotFsOps();
-    this.verifyHash = deps?.verifyHash ?? ((state, hash) => computeStateHash(state) === hash);
+    this.verifyHash = deps?.verifyHash ?? defaultVerifyHash;
   }
 
   private runSerialized<T>(op: () => Promise<T>): Promise<T> {
     const next = this.opChain.then(op, op);
-    this.opChain = next.then(
-      () => undefined,
-      () => undefined,
-    );
+    this.opChain = next.then(() => undefined, () => undefined);
     return next;
   }
 
@@ -233,14 +228,19 @@ export class SnapshotStore implements SnapshotPort {
    */
   async save(snapshot: SnapshotData): Promise<void> {
     return this.runSerialized(async () => {
-      validateSnapshotForSave(snapshot);
+      const encodedState = validateSnapshotForSave(snapshot);
       if (!this.verifyHash(snapshot.state, snapshot.stateHash)) {
         throw new Error('Invalid snapshot stateHash: does not match computed hash');
       }
       if (this.fs.mkdir) {
         await this.fs.mkdir(this.dataDir, { recursive: true });
       }
-      const payload = canonicalJson(snapshot);
+      const payload = canonicalJson({
+        lastIncludedOffset: snapshot.lastIncludedOffset,
+        lastIncludedTerm: snapshot.lastIncludedTerm,
+        state: encodedState,
+        stateHash: snapshot.stateHash,
+      });
       const fh = await this.fs.open(this.tmpPath, 'w');
       let closed = false;
       try {
@@ -281,14 +281,15 @@ export class SnapshotStore implements SnapshotPort {
       if (!isValidSnapshotData(parsed)) {
         return null;
       }
-      if (!this.verifyHash(parsed.state, parsed.stateHash)) {
+      const decodedState = decodeSnapshotState(parsed.state);
+      if (!this.verifyHash(decodedState, parsed.stateHash)) {
         return null;
       }
 
       return {
         lastIncludedOffset: parsed.lastIncludedOffset,
         lastIncludedTerm: parsed.lastIncludedTerm,
-        state: parsed.state,
+        state: decodedState,
         stateHash: parsed.stateHash,
       };
     });

@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import * as fsPromises from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -5,7 +6,6 @@ import type { SnapshotData } from '../../../src/shared/ports/hooks.port';
 import {
   SnapshotStore,
   type SnapshotFsOps,
-  assertJsonSerializableState,
   canonicalJson,
   computeStateHash,
 } from '../../../src/replication/snapshot-store';
@@ -437,7 +437,85 @@ describe('UT-M4-04 SnapshotStore', () => {
     expect(await store.load()).toEqual(snap2);
   });
 
-  it('UT-M4-04 save rejects non-JSON types and cycles in state before calling fs.open()', async () => {
+  it('UT-M4-04 save and load lossless round-trip preserves Map and Set instances in GameState', async () => {
+    const dir = await makeTempDir();
+    const store = new SnapshotStore(dir);
+    const gameState = {
+      round: 2,
+      phase: 'NIGHT',
+      players: new Map([
+        ['p1', { role: 'SEER', alive: true }],
+        ['p2', { role: 'WOLF', alive: false }],
+      ]),
+      processed: new Map([
+        ['req-1', { offset: 10, ok: true }],
+        ['req-2', { offset: 11, ok: false, reason: 'PHASE_CLOSED' }],
+      ]),
+      tags: new Set(['night-2', 'seer-checked']),
+      byRound: new Map([[1, new Set(['p3'])], [2, new Set(['p2'])]]),
+    };
+    const snapshot: SnapshotData = {
+      lastIncludedOffset: 15,
+      lastIncludedTerm: 3,
+      state: gameState,
+      stateHash: computeStateHash(gameState),
+    };
+
+    await store.save(snapshot);
+    const loaded = await store.load();
+
+    expect(loaded).not.toBeNull();
+    expect(loaded!.lastIncludedOffset).toBe(15);
+    expect(loaded!.lastIncludedTerm).toBe(3);
+    expect(loaded!.stateHash).toBe(snapshot.stateHash);
+
+    const loadedState = loaded!.state as typeof gameState;
+    expect(loadedState.players instanceof Map).toBe(true);
+    expect(loadedState.processed instanceof Map).toBe(true);
+    expect(loadedState.tags instanceof Set).toBe(true);
+    expect(loadedState.byRound instanceof Map).toBe(true);
+    expect(loadedState.players.get('p1')).toEqual({ role: 'SEER', alive: true });
+    expect(loadedState.processed.get('req-2')).toEqual({ offset: 11, ok: false, reason: 'PHASE_CLOSED' });
+    expect(loadedState.tags.has('night-2')).toBe(true);
+    expect(loadedState.byRound.get(2) instanceof Set).toBe(true);
+    expect(loadedState.byRound.get(2)!.has('p2')).toBe(true);
+    expect(loaded).toEqual(snapshot);
+  });
+
+  it('UT-M4-04 save and load support canonical JSON string state without double-quoting hash', async () => {
+    const dir = await makeTempDir();
+    const store = new SnapshotStore(dir);
+    const gameState = {
+      round: 4,
+      phase: 'DAY',
+      players: new Map([
+        ['p1', { alive: true, role: 'VILLAGER' }],
+        ['p2', { alive: true, role: 'WOLF' }],
+      ]),
+    };
+    const raw = canonicalJson(gameState);
+    const hash = crypto.createHash('sha256').update(raw).digest('hex');
+    const snapshot: SnapshotData = {
+      lastIncludedOffset: 30,
+      lastIncludedTerm: 4,
+      state: raw,
+      stateHash: hash,
+    };
+
+    await store.save(snapshot);
+    const loaded = await store.load();
+    expect(loaded).toEqual(snapshot);
+    expect(typeof loaded!.state).toBe('string');
+    expect(loaded!.state).toBe(raw);
+
+    // Mismatched hash for a canonical JSON string is still rejected on load.
+    const snapshotPath = path.join(dir, 'snapshot.json');
+    const onDisk = JSON.parse(await fsPromises.readFile(snapshotPath, 'utf8')) as SnapshotData;
+    await fsPromises.writeFile(snapshotPath, JSON.stringify({ ...onDisk, state: `${raw} ` }), 'utf8');
+    expect(await store.load()).toBeNull();
+  });
+
+  it('UT-M4-04 save rejects unsupported types and cycles in state before calling fs.open()', async () => {
     let openCalls = 0;
     let mkdirCalls = 0;
     const mockFs: SnapshotFsOps = {
@@ -466,31 +544,36 @@ describe('UT-M4-04 SnapshotStore', () => {
     cyclicObj.self = cyclicObj;
     const cyclicArr: unknown[] = [1];
     cyclicArr.push(cyclicArr);
+    const cyclicMap = new Map<string, unknown>();
+    cyclicMap.set('self', cyclicMap);
+    const cyclicSet = new Set<unknown>();
+    cyclicSet.add(cyclicSet);
 
     class CustomState {
       constructor(public readonly round: number) {}
     }
 
-    const invalidStates: Array<{ label: string; state: unknown; skipHash?: boolean }> = [
-      { label: 'Map', state: { players: new Map([['p1', { alive: true }]]) } },
-      { label: 'Set', state: { tags: new Set(['alpha']) } },
-      { label: 'Date', state: { createdAt: new Date('2026-01-02T03:04:05.000Z') } },
-      { label: 'BigInt', state: { seq: 42n } },
-      { label: 'Function', state: { fn: () => 'bad' } },
-      { label: 'Symbol', state: { sym: Symbol('s') } },
-      { label: 'NaN', state: { score: Number.NaN } },
-      { label: 'Infinity', state: { max: Number.POSITIVE_INFINITY } },
-      { label: '-Infinity', state: { min: Number.NEGATIVE_INFINITY } },
-      { label: 'undefined in array', state: { list: [1, undefined] } },
-      { label: 'toJSON object', state: { custom: { a: 1, toJSON: () => ({ b: 2 }) } } },
-      { label: 'RegExp', state: { pattern: /wolf/ } },
-      { label: 'class instance', state: new CustomState(3) },
-      { label: 'cyclic object', state: cyclicObj, skipHash: true },
-      { label: 'cyclic array', state: cyclicArr, skipHash: true },
+    const invalidStates: Array<{ state: unknown; skipHash?: boolean }> = [
+      { state: { createdAt: new Date('2026-01-02T03:04:05.000Z') } },
+      { state: { seq: 42n } },
+      { state: { fn: () => 'bad' } },
+      { state: { sym: Symbol('s') } },
+      { state: { score: Number.NaN } },
+      { state: { max: Number.POSITIVE_INFINITY } },
+      { state: { min: Number.NEGATIVE_INFINITY } },
+      { state: { list: [1, undefined] } },
+      { state: new Map([['bad', undefined]]) },
+      { state: new Set([undefined]) },
+      { state: { custom: { a: 1, toJSON: () => ({ b: 2 }) } } },
+      { state: { pattern: /wolf/ } },
+      { state: new CustomState(3) },
+      { state: cyclicObj, skipHash: true },
+      { state: cyclicArr, skipHash: true },
+      { state: cyclicMap, skipHash: true },
+      { state: cyclicSet, skipHash: true },
     ];
 
     for (const { state, skipHash } of invalidStates) {
-      expect(() => assertJsonSerializableState(state)).toThrow(/Invalid snapshot state:/);
       await expect(
         store.save({
           lastIncludedOffset: 1,
@@ -509,9 +592,12 @@ describe('UT-M4-04 SnapshotStore', () => {
     const dir = await makeTempDir();
     const store = new SnapshotStore(dir);
     const sharedRole = { team: 'VILLAGE', alive: true };
+    const sharedSet = new Set(['tag-a']);
     const nullProto = Object.assign(Object.create(null) as Record<string, unknown>, { code: 200 });
     const state = {
       players: { p1: sharedRole, p2: sharedRole },
+      tagsA: sharedSet,
+      tagsB: sharedSet,
       extra: nullProto,
       winner: undefined,
     };
@@ -529,6 +615,8 @@ describe('UT-M4-04 SnapshotStore', () => {
       lastIncludedTerm: 2,
       state: {
         players: { p1: sharedRole, p2: sharedRole },
+        tagsA: new Set(['tag-a']),
+        tagsB: new Set(['tag-a']),
         extra: { code: 200 },
       },
       stateHash: snapshot.stateHash,
