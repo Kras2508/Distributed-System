@@ -19,6 +19,10 @@ export interface SnapshotFsOps {
 
 export interface SnapshotStoreDeps {
   fs?: SnapshotFsOps;
+  /**
+   * Custom hash verifier used by both `save()` and `load()`.
+   * Callers using custom hash algorithms must inject `verifyHash` so `save` and `load` agree.
+   */
   verifyHash?: (state: unknown, hash: string) => boolean;
 }
 
@@ -176,6 +180,7 @@ export class SnapshotStore implements SnapshotPort {
   private readonly tmpPath: string;
   private readonly fs: SnapshotFsOps;
   private readonly verifyHash: (state: unknown, hash: string) => boolean;
+  private opChain: Promise<void> = Promise.resolve();
 
   constructor(private readonly dataDir: string, deps?: SnapshotStoreDeps) {
     this.snapshotPath = path.join(dataDir, 'snapshot.json');
@@ -184,60 +189,80 @@ export class SnapshotStore implements SnapshotPort {
     this.verifyHash = deps?.verifyHash ?? ((state, hash) => computeStateHash(state) === hash);
   }
 
-  /** Atomically writes and fsyncs snapshot to `snapshot.json` via `snapshot.json.tmp`. */
+  private runSerialized<T>(op: () => Promise<T>): Promise<T> {
+    const next = this.opChain.then(op, op);
+    this.opChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  /**
+   * Validates `snapshot` (including `verifyHash(state, stateHash)`), then atomically writes and
+   * fsyncs it to `snapshot.json` via `snapshot.json.tmp`. Callers using custom hash algorithms
+   * must inject `SnapshotStoreDeps.verifyHash` so `save()` and `load()` agree.
+   */
   async save(snapshot: SnapshotData): Promise<void> {
-    validateSnapshotForSave(snapshot);
-    if (this.fs.mkdir) {
-      await this.fs.mkdir(this.dataDir, { recursive: true });
-    }
-    const payload = canonicalJson(snapshot);
-    const fh = await this.fs.open(this.tmpPath, 'w');
-    let closed = false;
-    try {
-      await fh.write(payload);
-      await fh.sync();
-      await fh.close();
-      closed = true;
-    } finally {
-      if (!closed) {
-        await fh.close().catch(() => undefined);
+    return this.runSerialized(async () => {
+      validateSnapshotForSave(snapshot);
+      if (!this.verifyHash(snapshot.state, snapshot.stateHash)) {
+        throw new Error('Invalid snapshot stateHash: does not match computed hash');
       }
-    }
-    await this.fs.rename(this.tmpPath, this.snapshotPath);
-    await this.fs.fsyncDir(this.dataDir);
+      if (this.fs.mkdir) {
+        await this.fs.mkdir(this.dataDir, { recursive: true });
+      }
+      const payload = canonicalJson(snapshot);
+      const fh = await this.fs.open(this.tmpPath, 'w');
+      let closed = false;
+      try {
+        await fh.write(payload);
+        await fh.sync();
+        await fh.close();
+        closed = true;
+      } finally {
+        if (!closed) {
+          await fh.close().catch(() => undefined);
+        }
+      }
+      await this.fs.rename(this.tmpPath, this.snapshotPath);
+      await this.fs.fsyncDir(this.dataDir);
+    });
   }
 
   /** Loads and verifies `snapshot.json`, returning `null` if missing, corrupt, or hash-mismatched. */
   async load(): Promise<SnapshotData | null> {
-    let raw: string;
-    try {
-      raw = await this.fs.readFile(this.snapshotPath, 'utf8');
-    } catch (err: unknown) {
-      if (getErrnoCode(err) === 'ENOENT') {
+    return this.runSerialized(async () => {
+      let raw: string;
+      try {
+        raw = await this.fs.readFile(this.snapshotPath, 'utf8');
+      } catch (err: unknown) {
+        if (getErrnoCode(err) === 'ENOENT') {
+          return null;
+        }
+        throw err;
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
         return null;
       }
-      throw err;
-    }
 
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      return null;
-    }
+      if (!isValidSnapshotData(parsed)) {
+        return null;
+      }
+      if (!this.verifyHash(parsed.state, parsed.stateHash)) {
+        return null;
+      }
 
-    if (!isValidSnapshotData(parsed)) {
-      return null;
-    }
-    if (!this.verifyHash(parsed.state, parsed.stateHash)) {
-      return null;
-    }
-
-    return {
-      lastIncludedOffset: parsed.lastIncludedOffset,
-      lastIncludedTerm: parsed.lastIncludedTerm,
-      state: parsed.state,
-      stateHash: parsed.stateHash,
-    };
+      return {
+        lastIncludedOffset: parsed.lastIncludedOffset,
+        lastIncludedTerm: parsed.lastIncludedTerm,
+        state: parsed.state,
+        stateHash: parsed.stateHash,
+      };
+    });
   }
 }

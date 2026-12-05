@@ -121,8 +121,8 @@ describe('UT-M4-04 SnapshotStore', () => {
     );
     expect(await store.load()).toBeNull();
 
+    await store.save(snapshot);
     const customStore = new SnapshotStore(dir, { verifyHash: () => false });
-    await customStore.save(snapshot);
     expect(await customStore.load()).toBeNull();
   });
 
@@ -298,5 +298,141 @@ describe('UT-M4-04 SnapshotStore', () => {
     expect(events).toEqual(['open', 'write', 'sync', 'close']);
 
     await expect(store.load()).rejects.toThrow('EACCES');
+  });
+
+  it('UT-M4-04 save rejects mismatched stateHash before calling fs.open()', async () => {
+    let openCalls = 0;
+    let mkdirCalls = 0;
+    const mockFs: SnapshotFsOps = {
+      async mkdir() {
+        mkdirCalls += 1;
+      },
+      async open() {
+        openCalls += 1;
+        throw new Error('fs.open must not be called');
+      },
+      async rename() {
+        throw new Error('fs.rename must not be called');
+      },
+      async readFile() {
+        const err = new Error('ENOENT') as NodeJS.ErrnoException;
+        err.code = 'ENOENT';
+        throw err;
+      },
+      async fsyncDir() {
+        throw new Error('fs.fsyncDir must not be called');
+      },
+    };
+
+    const store = new SnapshotStore('/virtual/node-3', { fs: mockFs });
+    await expect(
+      store.save({
+        lastIncludedOffset: 1,
+        lastIncludedTerm: 1,
+        state: { round: 1 },
+        stateHash: 'mismatched-hash',
+      }),
+    ).rejects.toThrow('Invalid snapshot stateHash: does not match computed hash');
+
+    expect(openCalls).toBe(0);
+    expect(mkdirCalls).toBe(0);
+
+    const customStore = new SnapshotStore('/virtual/node-3', {
+      fs: mockFs,
+      verifyHash: () => false,
+    });
+    const state = { round: 2 };
+    await expect(
+      customStore.save({
+        lastIncludedOffset: 2,
+        lastIncludedTerm: 1,
+        state,
+        stateHash: computeStateHash(state),
+      }),
+    ).rejects.toThrow('Invalid snapshot stateHash: does not match computed hash');
+    expect(openCalls).toBe(0);
+  });
+
+  it('UT-M4-04 concurrent save calls are serialized without clobbering tmp file and load returns latest', async () => {
+    const dir = '/virtual/node-4';
+    const files = new Map<string, string>();
+    let openCount = 0;
+    let resolveFirstSyncStarted!: () => void;
+    const firstSyncStarted = new Promise<void>((resolve) => {
+      resolveFirstSyncStarted = resolve;
+    });
+    let releaseFirstSync!: () => void;
+    const firstSyncGate = new Promise<void>((resolve) => {
+      releaseFirstSync = resolve;
+    });
+
+    const mockFs: SnapshotFsOps = {
+      async open(filePath) {
+        openCount += 1;
+        const callIndex = openCount;
+        return {
+          async write(data) {
+            files.set(filePath, data);
+          },
+          async sync() {
+            if (callIndex === 1) {
+              resolveFirstSyncStarted();
+              await firstSyncGate;
+            }
+          },
+          async close() {
+            // no-op
+          },
+        };
+      },
+      async rename(oldPath, newPath) {
+        const tmpData = files.get(oldPath);
+        if (tmpData === undefined) {
+          const err = new Error('ENOENT') as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          throw err;
+        }
+        files.delete(oldPath);
+        files.set(newPath, tmpData);
+      },
+      async readFile(filePath) {
+        const content = files.get(filePath);
+        if (content === undefined) {
+          const err = new Error('ENOENT') as NodeJS.ErrnoException;
+          err.code = 'ENOENT';
+          throw err;
+        }
+        return content;
+      },
+      async fsyncDir() {
+        // no-op
+      },
+    };
+
+    const store = new SnapshotStore(dir, { fs: mockFs });
+    const state1 = { round: 10, phase: 'DAY' };
+    const snap1: SnapshotData = {
+      lastIncludedOffset: 10,
+      lastIncludedTerm: 2,
+      state: state1,
+      stateHash: computeStateHash(state1),
+    };
+    const state2 = { round: 11, phase: 'NIGHT' };
+    const snap2: SnapshotData = {
+      lastIncludedOffset: 20,
+      lastIncludedTerm: 3,
+      state: state2,
+      stateHash: computeStateHash(state2),
+    };
+
+    const concurrentSaves = Promise.all([store.save(snap1), store.save(snap2)]);
+    await firstSyncStarted;
+    expect(openCount).toBe(1);
+
+    releaseFirstSync();
+    await concurrentSaves;
+
+    expect(openCount).toBe(2);
+    expect(await store.load()).toEqual(snap2);
   });
 });
