@@ -29,6 +29,23 @@ const DEFAULT_TIMEOUT_MS = 2000;
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value);
 
+const isFiniteInteger = (value: unknown): value is number =>
+  isFiniteNumber(value) && Number.isInteger(value);
+
+function isValidPeer(
+  peer: unknown,
+): peer is NodeStatus['peers'][number] {
+  if (typeof peer !== 'object' || peer === null || Array.isArray(peer)) {
+    return false;
+  }
+  const entry = peer as Record<string, unknown>;
+  return (
+    isFiniteNumber(entry.nodeId) &&
+    (entry.status === 'alive' || entry.status === 'suspected') &&
+    isFiniteNumber(entry.lastHeardMs)
+  );
+}
+
 /**
  * Validates that an unknown JSON payload conforms to the fields required of `NodeStatus`.
  */
@@ -38,13 +55,18 @@ export function isValidNodeStatus(payload: unknown): payload is NodeStatus {
   }
   const p = payload as Record<string, unknown>;
   return (
-    isFiniteNumber(p.nodeId) &&
+    isFiniteInteger(p.nodeId) &&
     (p.role === 'BACKUP' || p.role === 'CANDIDATE' || p.role === 'GM') &&
     isFiniteNumber(p.term) &&
+    (p.leaderId === null || isFiniteNumber(p.leaderId)) &&
+    typeof p.ready === 'boolean' &&
+    isFiniteNumber(p.lastOffset) &&
     isFiniteNumber(p.commitOffset) &&
     isFiniteNumber(p.lastApplied) &&
-    (p.leaderId === null || isFiniteNumber(p.leaderId)) &&
-    typeof p.stateHash === 'string'
+    typeof p.stateHash === 'string' &&
+    isFiniteNumber(p.lamport) &&
+    Array.isArray(p.peers) &&
+    p.peers.every(isValidPeer)
   );
 }
 
@@ -111,6 +133,13 @@ export class StatusTable {
             nodeId: node.nodeId,
             status: null,
             error: 'Invalid status payload',
+          };
+        }
+        if (payload.nodeId !== node.nodeId) {
+          return {
+            nodeId: node.nodeId,
+            status: null,
+            error: `Node ID mismatch: expected ${node.nodeId}, got ${payload.nodeId}`,
           };
         }
         return {

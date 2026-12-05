@@ -245,4 +245,109 @@ describe('UT-M9-02 StatusTable', () => {
     expect(isValidNodeStatus({ role: 'GM' })).toBe(false);
     expect(isValidNodeStatus(validCandidate)).toBe(true);
   });
+
+  it('UT-M9-02-06 times out cleanly when res.json() hangs and clears timers', async () => {
+    jest.useFakeTimers();
+
+    const endpoints: NodeEndpoint[] = [
+      { nodeId: 1, baseUrl: 'http://node1:4001' },
+      { nodeId: 2, baseUrl: 'http://node2:4002' },
+    ];
+    const s1 = makeStatus({ nodeId: 1, role: 'GM', leaderId: 1 });
+
+    const fetchFn: StatusFetchFn = (url) => {
+      if (url === 'http://node1:4001/status') {
+        return Promise.resolve({ ok: true, status: 200, json: async () => s1 });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => new Promise(() => {}),
+      });
+    };
+
+    const rowsPromise = table.fetchStatuses(endpoints, fetchFn, 500);
+    await jest.advanceTimersByTimeAsync(500);
+
+    await expect(rowsPromise).resolves.toEqual([
+      { nodeId: 1, status: s1 },
+      { nodeId: 2, status: null, error: 'Timeout after 500ms' },
+    ]);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('UT-M9-02-07 rejects NodeStatus missing ready, peers, lamport, or with malformed peer or non-integer nodeId', () => {
+    const base = makeStatus({ nodeId: 1 });
+
+    const missingReady: Record<string, unknown> = { ...base };
+    delete missingReady.ready;
+    expect(isValidNodeStatus(missingReady)).toBe(false);
+
+    const missingPeers: Record<string, unknown> = { ...base };
+    delete missingPeers.peers;
+    expect(isValidNodeStatus(missingPeers)).toBe(false);
+
+    const missingLamport: Record<string, unknown> = { ...base };
+    delete missingLamport.lamport;
+    expect(isValidNodeStatus(missingLamport)).toBe(false);
+
+    const missingLastOffset: Record<string, unknown> = { ...base };
+    delete missingLastOffset.lastOffset;
+    expect(isValidNodeStatus(missingLastOffset)).toBe(false);
+
+    expect(isValidNodeStatus({ ...base, nodeId: 1.5 })).toBe(false);
+    expect(isValidNodeStatus({ ...base, nodeId: Number.POSITIVE_INFINITY })).toBe(false);
+    expect(isValidNodeStatus({ ...base, peers: 'not-an-array' })).toBe(false);
+    expect(isValidNodeStatus({ ...base, peers: [null] })).toBe(false);
+    expect(isValidNodeStatus({ ...base, peers: [[]] })).toBe(false);
+    expect(
+      isValidNodeStatus({
+        ...base,
+        peers: [{ nodeId: Number.NaN, status: 'alive', lastHeardMs: 10 }],
+      }),
+    ).toBe(false);
+    expect(
+      isValidNodeStatus({
+        ...base,
+        peers: [{ nodeId: 2, status: 'dead', lastHeardMs: 10 }],
+      }),
+    ).toBe(false);
+    expect(
+      isValidNodeStatus({
+        ...base,
+        peers: [{ nodeId: 2, status: 'suspected', lastHeardMs: Number.POSITIVE_INFINITY }],
+      }),
+    ).toBe(false);
+
+    expect(
+      isValidNodeStatus({
+        ...base,
+        peers: [
+          { nodeId: 2, status: 'alive', lastHeardMs: 5 },
+          { nodeId: 3, status: 'suspected', lastHeardMs: 1500 },
+        ],
+      }),
+    ).toBe(true);
+  });
+
+  it('UT-M9-02-08 rejects status payload when payload.nodeId mismatches requested endpoint nodeId', async () => {
+    const endpoints: NodeEndpoint[] = [
+      { nodeId: 1, baseUrl: 'http://node1:4001' },
+      { nodeId: 2, baseUrl: 'http://node2:4002' },
+    ];
+    const s1 = makeStatus({ nodeId: 1, role: 'GM', leaderId: 1 });
+    const wrongNodeStatus = makeStatus({ nodeId: 3, role: 'BACKUP', leaderId: 1 });
+
+    const fetchFn: StatusFetchFn = async (url) => ({
+      ok: true,
+      status: 200,
+      json: async () => (url === 'http://node1:4001/status' ? s1 : wrongNodeStatus),
+    });
+
+    const rows = await table.fetchStatuses(endpoints, fetchFn);
+    expect(rows).toEqual([
+      { nodeId: 1, status: s1 },
+      { nodeId: 2, status: null, error: 'Node ID mismatch: expected 2, got 3' },
+    ]);
+  });
 });
