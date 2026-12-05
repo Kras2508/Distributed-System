@@ -4,7 +4,7 @@ import {
   NotLeaderError,
   type RoleInfo,
 } from '../../../src/shared/ports/action-log.port';
-import { FakeActionLog } from '../../../src/replication/fake-action-log';
+import { FakeActionLog, FakeLogCrashedError } from '../../../src/replication/fake-action-log';
 
 describe('UT-M8-04 FakeActionLog (LSP contract of ActionLogPort)', () => {
   it('UT-M8-04 delivers every offset from 1 continuously (including initial NoOp replay) once per handler', async () => {
@@ -163,6 +163,42 @@ describe('UT-M8-04 FakeActionLog (LSP contract of ActionLogPort)', () => {
     expect(log.handlerErrors.map((e) => e.offset)).toEqual([1, 2]);
   });
 
+  it('UT-M8-04 crashes by default when an onCommitted handler throws, so apply bugs cannot pass silently', async () => {
+    const log = new FakeActionLog();
+    const second: number[] = [];
+    log.onCommitted((e) => {
+      if (e.type === 'PhaseClosed') throw new Error('apply bug');
+    });
+    log.onCommitted((e) => second.push(e.offset));
+
+    // The entry is committed, so propose resolves; the node then behaves as crashed (A1 crash model)
+    const res = await log.propose({ type: 'PhaseClosed', payload: { phase: 'NIGHT', round: 1, reason: 'all' } });
+    expect(res).toEqual({ offset: 2, term: 1 });
+    expect(log.crashError).toBeInstanceOf(FakeLogCrashedError);
+    expect(log.crashError?.offset).toBe(2);
+    expect((log.crashError?.handlerError as Error).message).toBe('apply bug');
+    expect(log.handlerErrors.map((e) => e.offset)).toEqual([2]);
+    expect(second).toEqual([1]);
+
+    // Every later operation fails loudly
+    await expect(log.propose({ type: 'NoOp', payload: {} })).rejects.toBeInstanceOf(FakeLogCrashedError);
+    expect(() => log.onCommitted(() => undefined)).toThrow(FakeLogCrashedError);
+    expect(() => log.flushApplied()).toThrow(FakeLogCrashedError);
+    expect(() => log.setRole({ term: 2 })).toThrow(FakeLogCrashedError);
+    expect(() => log.commitNoOp()).toThrow(FakeLogCrashedError);
+    expect(() => log.replicateCommitted({ type: 'NoOp', payload: {} }, 5)).toThrow(FakeLogCrashedError);
+    expect(log.entries()).toHaveLength(2);
+
+    // A handler that throws while being replayed on registration also crashes the fake
+    const replayLog = new FakeActionLog();
+    expect(() =>
+      replayLog.onCommitted(() => {
+        throw new Error('replay bug');
+      }),
+    ).toThrow(FakeLogCrashedError);
+    expect(replayLog.crashError?.offset).toBe(1);
+  });
+
   it('UT-M8-04 preserves strict offset order across all handlers under re-entrant propose', async () => {
     const log = new FakeActionLog();
     const orderHandler1: number[] = [];
@@ -254,6 +290,7 @@ describe('UT-M8-04 FakeActionLog (LSP contract of ActionLogPort)', () => {
     expect(() => log.setRole({ term: 2 })).toThrow(RangeError);
     expect(() => log.setRole({ ready: false })).toThrow(RangeError);
     expect(() => log.setRole({ role: 'GM', leaderId: 2 })).toThrow(RangeError);
+    expect(() => log.setRole({ role: 'BACKUP', leaderId: 1 })).toThrow(RangeError);
     expect(() => log.setRole({ role: 'BACKUP', ready: true })).toThrow(RangeError);
     expect(() => new FakeActionLog({ initialRole: { role: 'BACKUP', ready: true } })).toThrow(RangeError);
     expect(() => new FakeActionLog({ initialRole: { term: -1 } })).toThrow(RangeError);
@@ -291,25 +328,47 @@ describe('UT-M8-04 FakeActionLog (LSP contract of ActionLogPort)', () => {
     backup.onRoleChanged((info) => roleEvents.push(info));
 
     const e1 = backup.replicateCommitted({ type: 'NoOp', payload: {} }, 2);
-    const e2 = backup.replicateCommitted({ type: 'GameEnded', payload: { winner: 'VILLAGERS' } }, 3);
+    // An entry of term 3 sent by node 7 means node 7 is the leader of term 3 (Raft: sender = leader of its term)
+    const e2 = backup.replicateCommitted({ type: 'GameEnded', payload: { winner: 'VILLAGERS' } }, 3, 7);
 
     expect(e1).toEqual({ offset: 1, term: 2, type: 'NoOp', payload: {} });
     expect(e2).toEqual({ offset: 2, term: 3, type: 'GameEnded', payload: { winner: 'VILLAGERS' } });
-    expect(backup.roleInfo()).toEqual({ role: 'BACKUP', term: 3, leaderId: 5, ready: false });
-    expect(roleEvents).toEqual([{ role: 'BACKUP', term: 3, leaderId: 5, ready: false }]);
+    expect(backup.roleInfo()).toEqual({ role: 'BACKUP', term: 3, leaderId: 7, ready: false });
+    expect(roleEvents).toEqual([{ role: 'BACKUP', term: 3, leaderId: 7, ready: false }]);
     expect(delivered).toEqual([e1, e2]);
+
+    // Term 3 already has leader 7: this node cannot also lead term 3, nor accept another leader for it
+    expect(() => backup.setRole({ role: 'GM', term: 3 })).toThrow(RangeError);
+    expect(() => backup.replicateCommitted({ type: 'NoOp', payload: {} }, 3, 8)).toThrow(RangeError);
+    expect(() => backup.replicateCommitted({ type: 'NoOp', payload: {} }, 3, 2)).toThrow(RangeError);
     expect(() => backup.replicateCommitted({ type: 'NoOp', payload: {} }, 2)).toThrow(RangeError);
+    expect(backup.roleInfo()).toEqual({ role: 'BACKUP', term: 3, leaderId: 7, ready: false });
+    expect(backup.entries()).toHaveLength(2);
+
+    // Higher term without a known sender: leader unknown (null), never the stale leader of term 3
+    backup.replicateCommitted({ type: 'NoOp', payload: {} }, 4);
+    expect(backup.roleInfo()).toEqual({ role: 'BACKUP', term: 4, leaderId: null, ready: false });
+    // Term 4 already has entries from another leader, so this node must move to term 5 to lead
+    expect(() => backup.setRole({ role: 'GM', term: 4 })).toThrow(RangeError);
+    backup.setRole({ role: 'GM', term: 5, ready: true });
+    expect(backup.roleInfo()).toEqual({ role: 'GM', term: 5, leaderId: 2, ready: true });
+    expect(backup.entries()[backup.entries().length - 1]).toEqual({ offset: 4, term: 5, type: 'NoOp', payload: {} });
+
+    // A same-term replicated entry from a newly learned leader updates leaderId (CANDIDATE -> BACKUP)
+    const candidate = new FakeActionLog({ nodeId: 3, initialRole: { role: 'CANDIDATE', term: 6 } });
+    candidate.replicateCommitted({ type: 'NoOp', payload: {} }, 6, 4);
+    expect(candidate.roleInfo()).toEqual({ role: 'BACKUP', term: 6, leaderId: 4, ready: false });
 
     // On GM: replicating from same/lower term is impossible (sole leader per term)
     const gm = new FakeActionLog({ nodeId: 1 });
     expect(() => gm.replicateCommitted({ type: 'NoOp', payload: {} })).toThrow(RangeError);
     expect(() => gm.replicateCommitted({ type: 'NoOp', payload: {} }, 1)).toThrow(RangeError);
 
-    // Higher term steps GM down to BACKUP and forbids propose()
-    gm.replicateCommitted({ type: 'NoOp', payload: {} }, 4);
-    expect(gm.roleInfo()).toEqual({ role: 'BACKUP', term: 4, leaderId: null, ready: false });
+    // Higher term steps GM down to BACKUP following the new leader and forbids propose()
+    gm.replicateCommitted({ type: 'NoOp', payload: {} }, 4, 2);
+    expect(gm.roleInfo()).toEqual({ role: 'BACKUP', term: 4, leaderId: 2, ready: false });
     await expect(gm.propose({ type: 'NoOp', payload: {} })).rejects.toMatchObject({
-      leaderId: null,
+      leaderId: 2,
       reason: 'NOT_LEADER',
     });
   });

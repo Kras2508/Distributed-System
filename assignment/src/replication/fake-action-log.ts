@@ -13,26 +13,34 @@ export interface HandlerErrorRecord {
   error: unknown;
 }
 
+/** Thrown by every later call once a handler threw in default (crash) mode: models crash-recovery (A1). */
+export class FakeLogCrashedError extends Error {
+  constructor(
+    public readonly handlerError: unknown,
+    public readonly offset: number,
+  ) {
+    super(`FakeActionLog crashed: onCommitted handler threw at offset ${offset}: ${String(handlerError)}`);
+    this.name = 'FakeLogCrashedError';
+  }
+}
+
 export interface FakeActionLogOptions {
   nodeId?: NodeId;
   initialRole?: Partial<RoleInfo>;
-  /**
-   * Default true: propose()/replicateCommitted()/commitNoOp() apply synchronously.
-   * Set false and call flushApplied() to test read-your-writes waitApplied() (FR-M1-08, KR-05)
-   * where propose() resolves { offset } before lastApplied() reaches offset.
-   */
+  /** Default true (apply on commit). false + flushApplied() tests waitApplied() (FR-M1-08, KR-05). */
   autoApply?: boolean;
-  /** Optional observer invoked whenever an onCommitted handler throws. Errors are also recorded in handlerErrors. */
+  /** Opt-in record-only mode; when omitted, the first handler exception crashes the fake. */
   onHandlerError?: (error: unknown, entry: LogEntry) => void;
 }
 
 /**
  * In-memory ActionLogPort matching RaftActionLog semantics (KR-04a, REVIEW.md #23 LSP):
- *  - propose() rejects ONLY with NotLeaderError (NOT_LEADER / NOT_READY) and always resolves { offset, term } after commit;
- *  - ready === true iff role === 'GM' and a NoOp of the current term has committed (FR-M3-06, ADR-03);
- *  - enforces Raft election safety (at most one leader per term, no re-becoming GM in a stepped-down term)
- *    and non-decreasing log terms with higher-term step-down (FR-M3-05);
- *  - delivers every applied offset 1..N once per handler in strict order (replays 1..lastApplied on registration).
+ *  - propose() resolves { offset, term } once committed; it rejects with NotLeaderError (NOT_LEADER / NOT_READY),
+ *    or with FakeLogCrashedError only after the fake has crashed;
+ *  - ready === true iff role === 'GM' and the NoOp of the current term has committed (FR-M3-06, ADR-03);
+ *  - election safety (Ch9): at most one leader per term; becoming GM requires a term with no entries yet
+ *    and never a term this node already stepped down from; higher replicated term steps down (FR-M3-05);
+ *  - every applied offset 1..N is delivered once per handler in strict order (replayed on registration).
  */
 export class FakeActionLog implements ActionLogPort {
   readonly handlerErrors: HandlerErrorRecord[] = [];
@@ -40,6 +48,7 @@ export class FakeActionLog implements ActionLogPort {
   private readonly autoApply: boolean;
   private readonly onHandlerError?: (error: unknown, entry: LogEntry) => void;
   private role: RoleInfo;
+  private crashed: FakeLogCrashedError | null = null;
   private readonly committed: LogEntry[] = [];
   private readonly termLeader = new Map<number, NodeId>();
   private readonly steppedDownTerms = new Set<number>();
@@ -57,40 +66,44 @@ export class FakeActionLog implements ActionLogPort {
     const term = init.term ?? 1;
     assertValidTerm(term, 0);
     if (role !== 'GM' && init.ready === true) throw new RangeError('Only a GM node can be ready');
-
     const leaderId = init.leaderId !== undefined ? init.leaderId : role === 'GM' ? this.nodeId : null;
-    const startReady = role === 'GM' ? (init.ready ?? true) : false;
+    this.assertLeaderShape(role, leaderId);
     if (leaderId !== null) this.recordTermLeader(term, leaderId);
 
     this.role = { role, term, leaderId, ready: false };
-    if (startReady) {
+    if (role === 'GM' && (init.ready ?? true)) {
       this.appendEntry({ type: 'NoOp', payload: {} }, term);
       if (this.autoApply) this.drainApply();
       this.role = { ...this.role, ready: true };
     }
   }
 
+  /** The crash caused by a throwing onCommitted handler (default mode), or null. */
+  get crashError(): FakeLogCrashedError | null {
+    return this.crashed;
+  }
+
   async propose(entry: ProposedEntry): Promise<ProposeResult> {
+    this.assertAlive();
     if (this.role.role !== 'GM') throw new NotLeaderError(this.role.leaderId, 'NOT_LEADER');
     if (!this.role.ready) throw new NotLeaderError(this.role.leaderId, 'NOT_READY');
-
     const logEntry = this.appendEntry(entry, this.role.term);
     if (this.autoApply) this.drainApply();
     return { offset: logEntry.offset, term: logEntry.term };
   }
 
   onCommitted(handler: (entry: LogEntry) => void): void {
-    const replayEnd = this.appliedOffset;
+    this.assertAlive();
     const prevFlushing = this.flushing;
     this.flushing = true;
     try {
-      for (let i = 0; i < replayEnd; i += 1) {
-        this.invokeHandler(handler, this.committed[i]);
+      for (let i = 0; i < this.appliedOffset; i += 1) {
+        if (!this.invokeHandler(handler, this.committed[i])) break;
       }
     } finally {
       this.flushing = prevFlushing;
     }
-
+    this.assertAlive();
     this.commitHandlers.push(handler);
     if (!this.flushing && this.autoApply) this.drainApply();
   }
@@ -107,45 +120,41 @@ export class FakeActionLog implements ActionLogPort {
     return { ...this.role };
   }
 
-  /** Transitions role/term/readiness respecting Raft election safety; new GM terms start ready=false until NoOp commits. */
+  /** Changes role/term/readiness under Raft rules; a new GM term starts ready=false until its NoOp commits. */
   setRole(next: Partial<RoleInfo>): void {
+    this.assertAlive();
     const term = next.term ?? this.role.term;
     assertValidTerm(term, Math.max(this.role.term, this.lastEntryTerm()));
     const role = next.role ?? this.role.role;
     if (role !== 'GM' && next.ready === true) throw new RangeError('Only a GM node can be ready');
-
     const leaderId =
       next.leaderId !== undefined
         ? next.leaderId
         : role === 'GM'
           ? this.nodeId
-          : role === 'CANDIDATE'
+          : role === 'CANDIDATE' || this.role.role === 'GM' || term > this.role.term
             ? null
             : this.role.leaderId;
+    this.assertLeaderShape(role, leaderId);
 
-    if (role === 'GM' && leaderId !== this.nodeId) {
-      throw new RangeError(`GM leaderId must be self (${this.nodeId}), got ${leaderId}`);
+    const enteringGM = role === 'GM' && (this.role.role !== 'GM' || term > this.role.term);
+    if (enteringGM && (term <= this.lastEntryTerm() || this.steppedDownTerms.has(term))) {
+      throw new RangeError(`Cannot become GM in term ${term}: term already has entries or this node stepped down in it`);
     }
     if (leaderId !== null) this.recordTermLeader(term, leaderId);
 
     if (role !== 'GM') {
-      if (this.role.role === 'GM' && term === this.role.term) this.steppedDownTerms.add(term);
+      if (this.role.role === 'GM') this.steppedDownTerms.add(this.role.term);
       this.role = { role, term, leaderId, ready: false };
       this.emitRoleChanged();
       return;
     }
-
-    const enteredNewLeaderTerm = this.role.role !== 'GM' || term > this.role.term;
-    if (enteredNewLeaderTerm) {
-      if (this.steppedDownTerms.has(term)) {
-        throw new RangeError(`Cannot become GM again in term ${term} after stepping down; advance term`);
-      }
+    if (enteringGM) {
       this.role = { role: 'GM', term, leaderId, ready: false };
       this.emitRoleChanged();
       if (next.ready === true) this.commitNoOp();
       return;
     }
-
     if (next.ready === false && this.role.ready) {
       throw new RangeError('Cannot revert ready to false within the same GM term after NoOp commit');
     }
@@ -157,10 +166,11 @@ export class FakeActionLog implements ActionLogPort {
     this.emitRoleChanged();
   }
 
-  /** Commits the current GM term's NoOp (applying if autoApply=true), then sets ready=true and emits onRoleChanged. */
+  /** Commits this GM term's NoOp, then ready=true. Idempotent: an existing NoOp of this term means ready already. */
   commitNoOp(): LogEntry {
+    this.assertAlive();
     if (this.role.role !== 'GM') throw new NotLeaderError(this.role.leaderId, 'NOT_LEADER');
-    const existing = this.findTermNoOp(this.role.term);
+    const existing = this.committed.find((e) => e.term === this.role.term && e.type === 'NoOp');
     if (existing) return structuredClone(existing);
 
     const noOp = this.appendEntry({ type: 'NoOp', payload: {} }, this.role.term);
@@ -170,22 +180,24 @@ export class FakeActionLog implements ActionLogPort {
     return structuredClone(noOp);
   }
 
-  /**
-   * Simulates a replicated committed entry from a leader.
-   * On a GM, requires a strictly higher term (steps down to BACKUP per FR-M3-05);
-   * a GM cannot accept replicated entries from another leader of the same or lower term.
-   */
-  replicateCommitted(entry: ProposedEntry, term: number = this.role.term): LogEntry {
+  /** Entry of `term` sent by leader `leaderId`; higher term steps down (FR-M3-05), a GM rejects same/lower term. */
+  replicateCommitted(entry: ProposedEntry, term: number = this.role.term, leaderId?: NodeId): LogEntry {
+    this.assertAlive();
     if (this.role.role === 'GM' && term <= this.role.term) {
-      throw new RangeError(
-        `GM in term ${this.role.term} cannot replicate entries from term ${term}; use propose() or a higher term`,
-      );
+      throw new RangeError(`GM of term ${this.role.term} cannot receive replicated entries of term ${term}`);
     }
     assertValidTerm(term, this.lastEntryTerm());
+    if (leaderId === this.nodeId) throw new RangeError('Replicated entries must come from another leader');
+
     if (term > this.role.term) {
-      const nextLeaderId = this.role.role === 'GM' ? null : this.role.leaderId;
+      const newLeader = leaderId ?? null;
+      if (newLeader !== null) this.recordTermLeader(term, newLeader);
       if (this.role.role === 'GM') this.steppedDownTerms.add(this.role.term);
-      this.role = { role: 'BACKUP', term, leaderId: nextLeaderId, ready: false };
+      this.role = { role: 'BACKUP', term, leaderId: newLeader, ready: false };
+      this.emitRoleChanged();
+    } else if (leaderId !== undefined && leaderId !== this.role.leaderId) {
+      this.recordTermLeader(this.role.term, leaderId);
+      this.role = { role: 'BACKUP', term: this.role.term, leaderId, ready: false };
       this.emitRoleChanged();
     }
     const logEntry = this.appendEntry(entry, term);
@@ -193,14 +205,29 @@ export class FakeActionLog implements ActionLogPort {
     return structuredClone(logEntry);
   }
 
-  /** Drains committed-but-unapplied entries (for autoApply: false mode) and returns the new lastApplied offset. */
+  /** Applies committed-but-unapplied entries (autoApply: false mode); returns the new lastApplied. */
   flushApplied(): number {
+    this.assertAlive();
     this.drainApply();
+    this.assertAlive();
     return this.appliedOffset;
   }
 
   entries(): LogEntry[] {
     return this.committed.map((entry) => structuredClone(entry));
+  }
+
+  private assertAlive(): void {
+    if (this.crashed) throw this.crashed;
+  }
+
+  private assertLeaderShape(role: RoleInfo['role'], leaderId: NodeId | null): void {
+    if (role === 'GM' && leaderId !== this.nodeId) {
+      throw new RangeError(`GM leaderId must be self (${this.nodeId}), got ${leaderId}`);
+    }
+    if (role !== 'GM' && leaderId === this.nodeId) {
+      throw new RangeError(`A ${role} cannot name itself (${this.nodeId}) as leader`);
+    }
   }
 
   private lastEntryTerm(): number {
@@ -210,18 +237,9 @@ export class FakeActionLog implements ActionLogPort {
   private recordTermLeader(term: number, leaderId: NodeId): void {
     const existing = this.termLeader.get(term);
     if (existing !== undefined && existing !== leaderId) {
-      throw new RangeError(`Election safety violation: term ${term} already had leader ${existing}, cannot set ${leaderId}`);
+      throw new RangeError(`Election safety: term ${term} already has leader ${existing}, cannot also have ${leaderId}`);
     }
     this.termLeader.set(term, leaderId);
-  }
-
-  private findTermNoOp(term: number): LogEntry | undefined {
-    for (let i = this.committed.length - 1; i >= 0; i -= 1) {
-      const entry = this.committed[i];
-      if (entry.term < term) return undefined;
-      if (entry.term === term && entry.type === 'NoOp') return entry;
-    }
-    return undefined;
   }
 
   private emitRoleChanged(): void {
@@ -230,32 +248,40 @@ export class FakeActionLog implements ActionLogPort {
   }
 
   private appendEntry(entry: ProposedEntry, term: number): LogEntry {
-    const offset = this.committed.length + 1;
-    const logEntry: LogEntry = { ...structuredClone(entry), term, offset };
+    const logEntry: LogEntry = { ...structuredClone(entry), term, offset: this.committed.length + 1 };
     this.committed.push(logEntry);
     return logEntry;
   }
 
   private drainApply(): void {
-    if (this.flushing) return;
+    if (this.flushing || this.crashed) return;
     this.flushing = true;
     try {
-      while (this.appliedOffset < this.committed.length) {
+      while (!this.crashed && this.appliedOffset < this.committed.length) {
         const next = this.committed[this.appliedOffset];
         this.appliedOffset = next.offset;
-        for (const handler of [...this.commitHandlers]) this.invokeHandler(handler, next);
+        for (const handler of [...this.commitHandlers]) {
+          if (!this.invokeHandler(handler, next)) break;
+        }
       }
     } finally {
       this.flushing = false;
     }
   }
 
-  private invokeHandler(handler: (entry: LogEntry) => void, entry: LogEntry): void {
+  /** Returns false when the handler threw and the fake crashed (default mode). */
+  private invokeHandler(handler: (entry: LogEntry) => void, entry: LogEntry): boolean {
     try {
       handler(structuredClone(entry));
+      return true;
     } catch (error) {
       this.handlerErrors.push({ offset: entry.offset, error });
-      this.onHandlerError?.(error, structuredClone(entry));
+      if (this.onHandlerError) {
+        this.onHandlerError(error, structuredClone(entry));
+        return true;
+      }
+      this.crashed = new FakeLogCrashedError(error, entry.offset);
+      return false;
     }
   }
 }
