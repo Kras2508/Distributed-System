@@ -6,7 +6,7 @@ export const DEFAULT_FAULT_SEED = 1;
 
 /** Options for constructing a FaultInjector instance. */
 export interface FaultInjectorOptions {
-  /** Optional local node ID for caller clarity when guarding a single node's transport. */
+  /** Local node ID when this injector guards a single node's transport. */
   selfId?: NodeId;
   /** Seed for the deterministic Mulberry32 PRNG. Defaults to DEFAULT_FAULT_SEED (ignored if `rng` is provided). */
   seed?: number;
@@ -85,8 +85,10 @@ export class FaultInjector implements FaultInjectorPort {
 
   /**
    * Restricts communication to nodes in `reachable`.
-   * Any non-loopback message (`from !== to`) requires both `from` and `to`
-   * to be present in `reachable`. Loopback (`from === to`) remains allowed.
+   * When `selfId` is configured, traffic to or from `selfId` is allowed iff the
+   * remote peer is in `reachable` (even if `selfId` itself is omitted from `reachable`);
+   * loopback (`from === to`) remains allowed.
+   * When `selfId` is omitted, any non-loopback message requires both endpoints in `reachable`.
    */
   partition(reachable: NodeId[]): void {
     this.state.reachable = new Set(reachable);
@@ -131,6 +133,14 @@ export class FaultInjector implements FaultInjectorPort {
     const { reachable } = this.state;
     if (reachable === null || from === to) {
       return false;
+    }
+    if (this.selfId !== undefined) {
+      if (from === this.selfId) {
+        return !reachable.has(to);
+      }
+      if (to === this.selfId) {
+        return !reachable.has(from);
+      }
     }
     return !reachable.has(from) || !reachable.has(to);
   }

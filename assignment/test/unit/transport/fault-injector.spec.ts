@@ -75,29 +75,36 @@ describe('UT-M1-05 FaultInjector', () => {
     expect(customFi.decide(1, 2)).toBe(0);
   });
 
-  it('UT-M1-05 partition blocks any non-loopback traffic with an unreachable endpoint while allowing reachable peers and loopback', () => {
+  it('UT-M1-05 partition with selfId allows listed peers even when selfId is omitted from reachable', () => {
     const fi = new FaultInjector({ selfId: 1 });
-    fi.partition([1, 2]);
 
-    // Both endpoints reachable: allowed in both directions
+    // Reachable contains peer IDs [2, 3] without selfId (1): node 1 can communicate with 2 and 3
+    fi.partition([2, 3]);
     expect(fi.decide(1, 2)).toBe(0);
     expect(fi.decide(2, 1)).toBe(0);
-    // Loopback: allowed even for nodes outside reachable
+    expect(fi.decide(1, 3)).toBe(0);
+    expect(fi.decide(1, 4)).toBeNull();
+    expect(fi.decide(4, 1)).toBeNull();
     expect(fi.decide(1, 1)).toBe(0);
-    expect(fi.decide(3, 3)).toBe(0);
 
-    // Either endpoint outside reachable: blocked in both directions
+    // Reachable includes selfId [1, 2]: peers in reachable allowed, others blocked
+    fi.partition([1, 2]);
+    expect(fi.decide(1, 2)).toBe(0);
+    expect(fi.decide(2, 1)).toBe(0);
     expect(fi.decide(1, 3)).toBeNull();
     expect(fi.decide(3, 1)).toBeNull();
-    expect(fi.decide(3, 4)).toBeNull();
+  });
 
-    // Repartitioning updates the reachable set uniformly (including when selfId is excluded)
-    fi.partition([2, 3]);
-    expect(fi.decide(1, 2)).toBeNull();
-    expect(fi.decide(2, 1)).toBeNull();
-    expect(fi.decide(2, 3)).toBe(0);
-    expect(fi.decide(3, 2)).toBe(0);
-    expect(fi.decide(1, 1)).toBe(0);
+  it('UT-M1-05 partition without selfId acts as network-level filter requiring both endpoints reachable', () => {
+    const netFi = new FaultInjector();
+    netFi.partition([1, 2]);
+
+    expect(netFi.decide(1, 2)).toBe(0);
+    expect(netFi.decide(2, 1)).toBe(0);
+    expect(netFi.decide(1, 3)).toBeNull();
+    expect(netFi.decide(3, 1)).toBeNull();
+    expect(netFi.decide(3, 4)).toBeNull();
+    expect(netFi.decide(3, 3)).toBe(0);
   });
 
   it('UT-M1-05 pause drops all traffic until fake clock reaches pausedUntil', () => {
