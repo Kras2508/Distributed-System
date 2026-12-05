@@ -24,6 +24,29 @@ const HEADERS = ['NODE', 'ROLE', 'TERM', 'LEADER', 'COMMIT', 'APPLIED', 'HASH'] 
 const ANSI_GREEN = '\x1b[32m';
 const ANSI_RESET = '\x1b[0m';
 const COL_GAP = '  ';
+const DEFAULT_TIMEOUT_MS = 2000;
+
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value);
+
+/**
+ * Validates that an unknown JSON payload conforms to the fields required of `NodeStatus`.
+ */
+export function isValidNodeStatus(payload: unknown): payload is NodeStatus {
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+    return false;
+  }
+  const p = payload as Record<string, unknown>;
+  return (
+    isFiniteNumber(p.nodeId) &&
+    (p.role === 'BACKUP' || p.role === 'CANDIDATE' || p.role === 'GM') &&
+    isFiniteNumber(p.term) &&
+    isFiniteNumber(p.commitOffset) &&
+    isFiniteNumber(p.lastApplied) &&
+    (p.leaderId === null || isFiniteNumber(p.leaderId)) &&
+    typeof p.stateHash === 'string'
+  );
+}
 
 /**
  * Fetches `/status` concurrently across cluster nodes and formats an aligned status table.
@@ -32,8 +55,9 @@ export class StatusTable {
   async fetchStatuses(
     nodes: NodeEndpoint[],
     fetchFn: StatusFetchFn,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
   ): Promise<NodeStatusRow[]> {
-    return Promise.all(nodes.map((node) => this.fetchOne(node, fetchFn)));
+    return Promise.all(nodes.map((node) => this.fetchOne(node, fetchFn, timeoutMs)));
   }
 
   render(rows: NodeStatusRow[], opts?: RenderOptions): string {
@@ -67,35 +91,51 @@ export class StatusTable {
   private async fetchOne(
     node: NodeEndpoint,
     fetchFn: StatusFetchFn,
+    timeoutMs: number,
   ): Promise<NodeStatusRow> {
     const url = `${node.baseUrl.replace(/\/+$/, '')}/status`;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const res = await fetchFn(url);
-      if (!res.ok || res.status < 200 || res.status >= 300) {
+      const work = async (): Promise<NodeStatusRow> => {
+        const res = await fetchFn(url);
+        if (!res.ok || res.status < 200 || res.status >= 300) {
+          return {
+            nodeId: node.nodeId,
+            status: null,
+            error: `HTTP ${res.status}`,
+          };
+        }
+        const payload = await res.json();
+        if (!isValidNodeStatus(payload)) {
+          return {
+            nodeId: node.nodeId,
+            status: null,
+            error: 'Invalid status payload',
+          };
+        }
         return {
           nodeId: node.nodeId,
-          status: null,
-          error: `HTTP ${res.status}`,
+          status: payload,
         };
-      }
-      const payload = await res.json();
-      if (!payload || typeof payload !== 'object') {
-        return {
-          nodeId: node.nodeId,
-          status: null,
-          error: 'Invalid status payload',
-        };
-      }
-      return {
-        nodeId: node.nodeId,
-        status: payload as NodeStatus,
       };
+
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`Timeout after ${timeoutMs}ms`));
+        }, timeoutMs);
+      });
+
+      return await Promise.race([work(), timeoutPromise]);
     } catch (err) {
       return {
         nodeId: node.nodeId,
         status: null,
         error: err instanceof Error ? err.message : String(err),
       };
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
     }
   }
 

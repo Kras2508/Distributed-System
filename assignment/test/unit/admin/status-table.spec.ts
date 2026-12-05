@@ -1,10 +1,27 @@
 import {
   StatusTable,
+  isValidNodeStatus,
   type NodeEndpoint,
   type NodeStatusRow,
   type StatusFetchFn,
 } from '../../../src/admin/status-table';
 import type { NodeStatus } from '../../../src/shared/types/status';
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 function makeStatus(overrides: Partial<NodeStatus> & { nodeId: number }): NodeStatus {
   return {
@@ -24,6 +41,10 @@ function makeStatus(overrides: Partial<NodeStatus> & { nodeId: number }): NodeSt
 
 describe('UT-M9-02 StatusTable', () => {
   const table = new StatusTable();
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
 
   it('UT-M9-02-01 renders 5 nodes sorted by nodeId with 8-char stateHash prefix and highlights GM with ANSI when color is enabled', () => {
     const rows: NodeStatusRow[] = [
@@ -88,7 +109,7 @@ describe('UT-M9-02 StatusTable', () => {
     expect(lines[4].slice(headerIdx, headerIdx + 1)).toBe('-');
   });
 
-  it('UT-M9-02-03 fetchStatuses queries /status concurrently and handles 2xx, non-2xx, and rejections', async () => {
+  it('UT-M9-02-03 fetchStatuses starts all 5 /status calls concurrently before any resolves and handles 2xx, non-2xx, and rejections', async () => {
     const endpoints: NodeEndpoint[] = [
       { nodeId: 1, baseUrl: 'http://node1:4001/' },
       { nodeId: 2, baseUrl: 'http://node2:4002' },
@@ -98,27 +119,24 @@ describe('UT-M9-02 StatusTable', () => {
     ];
 
     const calledUrls: string[] = [];
+    let inFlight = 0;
+    const deferredByUrl = new Map<string, Deferred<Awaited<ReturnType<StatusFetchFn>>>>();
     const s1 = makeStatus({ nodeId: 1, role: 'GM', leaderId: 1 });
 
-    const fetchFn: StatusFetchFn = async (url) => {
+    const fetchFn: StatusFetchFn = (url) => {
       calledUrls.push(url);
-      if (url === 'http://node1:4001/status') {
-        return { ok: true, status: 200, json: async () => s1 };
-      }
-      if (url === 'http://node2:4002/status') {
-        return { ok: false, status: 500, json: async () => ({ error: 'boom' }) };
-      }
-      if (url === 'http://node3:4003/status') {
-        throw new Error('ECONNREFUSED');
-      }
-      if (url === 'http://node4:4004/status') {
-        return { ok: true, status: 200, json: async () => null };
-      }
-      throw 'network timeout';
+      inFlight += 1;
+      const deferred = createDeferred<Awaited<ReturnType<StatusFetchFn>>>();
+      deferredByUrl.set(url, deferred);
+      return deferred.promise.finally(() => {
+        inFlight -= 1;
+      });
     };
 
-    const rows = await table.fetchStatuses(endpoints, fetchFn);
+    const resultPromise = table.fetchStatuses(endpoints, fetchFn);
 
+    // All 5 fetchFn calls must be in flight immediately BEFORE any promise resolves
+    expect(inFlight).toBe(5);
     expect(calledUrls).toEqual([
       'http://node1:4001/status',
       'http://node2:4002/status',
@@ -127,12 +145,104 @@ describe('UT-M9-02 StatusTable', () => {
       'http://node5:4005/status',
     ]);
 
+    // Settle out of order
+    deferredByUrl.get('http://node5:4005/status')!.reject('network error');
+    deferredByUrl.get('http://node2:4002/status')!.resolve({
+      ok: false,
+      status: 500,
+      json: async () => ({ error: 'boom' }),
+    });
+    deferredByUrl.get('http://node4:4004/status')!.resolve({
+      ok: true,
+      status: 200,
+      json: async () => null,
+    });
+    deferredByUrl.get('http://node3:4003/status')!.reject(new Error('ECONNREFUSED'));
+    deferredByUrl.get('http://node1:4001/status')!.resolve({
+      ok: true,
+      status: 200,
+      json: async () => s1,
+    });
+
+    const rows = await resultPromise;
+    expect(inFlight).toBe(0);
     expect(rows).toEqual([
       { nodeId: 1, status: s1 },
       { nodeId: 2, status: null, error: 'HTTP 500' },
       { nodeId: 3, status: null, error: 'ECONNREFUSED' },
       { nodeId: 4, status: null, error: 'Invalid status payload' },
-      { nodeId: 5, status: null, error: 'network timeout' },
+      { nodeId: 5, status: null, error: 'network error' },
     ]);
+  });
+
+  it('UT-M9-02-04 fetchStatuses times out hung nodes after timeoutMs and clears timers', async () => {
+    jest.useFakeTimers();
+
+    const endpoints: NodeEndpoint[] = [
+      { nodeId: 1, baseUrl: 'http://node1:4001' },
+      { nodeId: 2, baseUrl: 'http://node2:4002' },
+    ];
+    const s1 = makeStatus({ nodeId: 1, role: 'GM', leaderId: 1 });
+
+    const fetchFn: StatusFetchFn = (url) => {
+      if (url === 'http://node1:4001/status') {
+        return Promise.resolve({ ok: true, status: 200, json: async () => s1 });
+      }
+      return new Promise(() => {});
+    };
+
+    const customTimeoutPromise = table.fetchStatuses(endpoints, fetchFn, 500);
+    await jest.advanceTimersByTimeAsync(500);
+    await expect(customTimeoutPromise).resolves.toEqual([
+      { nodeId: 1, status: s1 },
+      { nodeId: 2, status: null, error: 'Timeout after 500ms' },
+    ]);
+    expect(jest.getTimerCount()).toBe(0);
+
+    // Default timeout is 2000ms
+    const defaultTimeoutPromise = table.fetchStatuses([{ nodeId: 2, baseUrl: 'http://node2:4002' }], fetchFn);
+    await jest.advanceTimersByTimeAsync(2000);
+    await expect(defaultTimeoutPromise).resolves.toEqual([
+      { nodeId: 2, status: null, error: 'Timeout after 2000ms' },
+    ]);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('UT-M9-02-05 rejects array [] and incomplete {} NodeStatus payloads', async () => {
+    const endpoints: NodeEndpoint[] = [
+      { nodeId: 1, baseUrl: 'http://node1:4001' },
+      { nodeId: 2, baseUrl: 'http://node2:4002' },
+      { nodeId: 3, baseUrl: 'http://node3:4003' },
+      { nodeId: 4, baseUrl: 'http://node4:4004' },
+      { nodeId: 5, baseUrl: 'http://node5:4005' },
+    ];
+    const validCandidate = makeStatus({ nodeId: 5, role: 'CANDIDATE', leaderId: null });
+
+    const payloads = new Map<string, unknown>([
+      ['http://node1:4001/status', []],
+      ['http://node2:4002/status', { role: 'GM' }],
+      ['http://node3:4003/status', {}],
+      ['http://node4:4004/status', { ...makeStatus({ nodeId: 4 }), term: Number.NaN }],
+      ['http://node5:4005/status', validCandidate],
+    ]);
+
+    const fetchFn: StatusFetchFn = async (url) => ({
+      ok: true,
+      status: 200,
+      json: async () => payloads.get(url),
+    });
+
+    const rows = await table.fetchStatuses(endpoints, fetchFn);
+    expect(rows).toEqual([
+      { nodeId: 1, status: null, error: 'Invalid status payload' },
+      { nodeId: 2, status: null, error: 'Invalid status payload' },
+      { nodeId: 3, status: null, error: 'Invalid status payload' },
+      { nodeId: 4, status: null, error: 'Invalid status payload' },
+      { nodeId: 5, status: validCandidate },
+    ]);
+
+    expect(isValidNodeStatus([])).toBe(false);
+    expect(isValidNodeStatus({ role: 'GM' })).toBe(false);
+    expect(isValidNodeStatus(validCandidate)).toBe(true);
   });
 });
