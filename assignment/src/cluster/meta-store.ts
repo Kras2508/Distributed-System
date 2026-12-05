@@ -77,9 +77,7 @@ function validateMetaState(raw: unknown): MetaState {
  * using atomic temp-file write + fsync + rename + directory fsync.
  */
 export class MetaStore {
-  public currentTerm = 0;
-  public votedFor: number | null = null;
-  public commitOffset = 0;
+  private state: MetaState = { currentTerm: 0, votedFor: null, commitOffset: 0 };
 
   private lastPersistedTerm = 0;
   private saveChain: Promise<void> = Promise.resolve();
@@ -92,6 +90,18 @@ export class MetaStore {
   ) {
     this.metaPath = path.join(dataDir, 'meta.json');
     this.tmpPath = path.join(dataDir, 'meta.json.tmp');
+  }
+
+  get currentTerm(): number {
+    return this.state.currentTerm;
+  }
+
+  get votedFor(): number | null {
+    return this.state.votedFor;
+  }
+
+  get commitOffset(): number {
+    return this.state.commitOffset;
   }
 
   /**
@@ -122,9 +132,9 @@ export class MetaStore {
    */
   get(): MetaState {
     return {
-      currentTerm: this.currentTerm,
-      votedFor: this.votedFor,
-      commitOffset: this.commitOffset,
+      currentTerm: this.state.currentTerm,
+      votedFor: this.state.votedFor,
+      commitOffset: this.state.commitOffset,
     };
   }
 
@@ -143,17 +153,19 @@ export class MetaStore {
   }
 
   private applyState(state: MetaState): void {
-    this.currentTerm = state.currentTerm;
-    this.votedFor = state.votedFor;
-    this.commitOffset = state.commitOffset;
+    this.state = {
+      currentTerm: state.currentTerm,
+      votedFor: state.votedFor,
+      commitOffset: state.commitOffset,
+    };
     this.lastPersistedTerm = state.currentTerm;
   }
 
   private async persist(next?: Partial<MetaState>): Promise<MetaState> {
     const candidate = validateMetaState({
-      currentTerm: next?.currentTerm ?? this.currentTerm,
-      votedFor: next?.votedFor !== undefined ? next.votedFor : this.votedFor,
-      commitOffset: next?.commitOffset ?? this.commitOffset,
+      currentTerm: next?.currentTerm ?? this.state.currentTerm,
+      votedFor: next?.votedFor !== undefined ? next.votedFor : this.state.votedFor,
+      commitOffset: next?.commitOffset ?? this.state.commitOffset,
     });
 
     if (candidate.currentTerm < this.lastPersistedTerm) {
@@ -173,9 +185,11 @@ export class MetaStore {
     }
     await fh.close();
     await this.fs.rename(this.tmpPath, this.metaPath);
+    // The renamed file is now visible on disk; update RAM + lastPersistedTerm before fsyncDir
+    // so a fsyncDir failure cannot leave lastPersistedTerm stale and allow term regression.
+    this.applyState(candidate);
     await this.fs.fsyncDir(this.dataDir);
 
-    this.applyState(candidate);
     return this.get();
   }
 }

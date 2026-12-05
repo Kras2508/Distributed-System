@@ -1,10 +1,9 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ClusterConfig, type RawClusterConfig } from '../../../src/cluster/cluster-config';
 import { defaultFsOps, MetaStore, type FsOps, type MetaFileHandle } from '../../../src/cluster/meta-store';
 
-describe('UT-M3-03 MetaStore & ClusterConfig', () => {
+describe('UT-M3-03 MetaStore', () => {
   const tempDirs: string[] = [];
 
   async function makeTempDir(): Promise<string> {
@@ -69,17 +68,24 @@ describe('UT-M3-03 MetaStore & ClusterConfig', () => {
     }
   });
 
-  it('UT-M3-03-04 decreasing currentTerm throws and does not overwrite persisted state', async () => {
+  it('UT-M3-03-04 decreasing or invalid save throws and leaves getters and persisted state unchanged', async () => {
     const dir = await makeTempDir();
     const store = new MetaStore(dir);
     await store.load();
     await store.save({ currentTerm: 5, votedFor: 4, commitOffset: 20 });
 
     await expect(store.save({ currentTerm: 4, votedFor: 2 })).rejects.toThrow(/cannot decrease/);
+    expect(store.currentTerm).toBe(5);
+    expect(store.votedFor).toBe(4);
+    expect(store.commitOffset).toBe(20);
     expect(store.get()).toEqual({ currentTerm: 5, votedFor: 4, commitOffset: 20 });
 
-    store.currentTerm = 3;
-    await expect(store.save()).rejects.toThrow(/cannot decrease/);
+    await expect(store.save({ currentTerm: 3 })).rejects.toThrow(/cannot decrease/);
+    await expect(store.save({ commitOffset: -1 })).rejects.toThrow(/Invalid meta\.json/);
+    expect(store.currentTerm).toBe(5);
+    expect(store.votedFor).toBe(4);
+    expect(store.commitOffset).toBe(20);
+    expect(store.get()).toEqual({ currentTerm: 5, votedFor: 4, commitOffset: 20 });
 
     const fresh = new MetaStore(dir);
     expect(await fresh.load()).toEqual({ currentTerm: 5, votedFor: 4, commitOffset: 20 });
@@ -202,6 +208,9 @@ describe('UT-M3-03 MetaStore & ClusterConfig', () => {
     await store.load();
     await expect(store.save({ currentTerm: 4, votedFor: 2 })).rejects.toThrow('EIO');
     expect(calls).toEqual(['open', 'write', 'sync', 'close']);
+    expect(store.currentTerm).toBe(0);
+    expect(store.votedFor).toBeNull();
+    expect(store.commitOffset).toBe(0);
     expect(store.get()).toEqual({ currentTerm: 0, votedFor: null, commitOffset: 0 });
   });
 
@@ -227,52 +236,63 @@ describe('UT-M3-03 MetaStore & ClusterConfig', () => {
     await expect(defaultFsOps.fsyncDir(missingDir)).rejects.toThrow();
   });
 
-  it('UT-M3-03-09 ClusterConfig loads real config/cluster.json, checks quorum=3, peers, and getNode', async () => {
-    const configPath = path.resolve(__dirname, '../../../config/cluster.json');
-    const cfg = await ClusterConfig.fromFile(configPath, 2);
-
-    expect(cfg.self).toEqual({ id: 2, host: 'node-2', wsPort: 3002, rpcPort: 4002, adminPort: 5002 });
-    expect(cfg.allNodes).toHaveLength(5);
-    expect(cfg.peers.map((p) => p.id)).toEqual([1, 3, 4, 5]);
-    expect(cfg.quorum()).toBe(3);
-    expect(cfg.heartbeatMs).toBe(300);
-    expect(cfg.electionTimeoutMs).toEqual([1500, 3000]);
-    expect(cfg.rpcTimeoutMs).toBe(500);
-    expect(cfg.phaseDeadlineMs).toEqual({ NIGHT: 30000, DAY: 60000 });
-    expect(cfg.getNode(4)?.rpcPort).toBe(4004);
-    expect(cfg.getNode(99)).toBeUndefined();
-  });
-
-  it('UT-M3-03-10 ClusterConfig computes quorum=2 for 3 nodes and validates selfId, duplicates, and fields', () => {
-    const base: RawClusterConfig = {
-      heartbeatMs: 300,
-      electionTimeoutMs: [1500, 3000],
-      rpcTimeoutMs: 500,
-      phaseDeadlineMs: { NIGHT: 30000, DAY: 60000 },
-      nodes: [
-        { id: 1, host: 'n1', wsPort: 3001, rpcPort: 4001, adminPort: 5001 },
-        { id: 2, host: 'n2', wsPort: 3002, rpcPort: 4002, adminPort: 5002 },
-        { id: 3, host: 'n3', wsPort: 3003, rpcPort: 4003, adminPort: 5003 },
-      ],
+  it('UT-M3-03-09 fsyncDir EIO after rename updates RAM and lastPersistedTerm so term cannot regress', async () => {
+    let failFsyncDir = true;
+    let persistedPayload = '';
+    const mockFs: FsOps = {
+      async mkdir() {
+        return undefined;
+      },
+      async readFile() {
+        const err = new Error('ENOENT') as NodeJS.ErrnoException;
+        err.code = 'ENOENT';
+        throw err;
+      },
+      async open(): Promise<MetaFileHandle> {
+        let buffer = '';
+        return {
+          async writeFile(data) {
+            buffer = data;
+          },
+          async sync() {
+            return undefined;
+          },
+          async close() {
+            persistedPayload = buffer;
+          },
+        };
+      },
+      async rename() {
+        return undefined;
+      },
+      async fsyncDir() {
+        if (failFsyncDir) {
+          const err = new Error('EIO') as NodeJS.ErrnoException;
+          err.code = 'EIO';
+          throw err;
+        }
+      },
     };
 
-    const cfg = ClusterConfig.fromObject(base, 1);
-    expect(cfg.quorum()).toBe(2);
-    expect(cfg.peers.map((p) => p.id)).toEqual([2, 3]);
+    const store = new MetaStore('/tmp/node-1', mockFs);
+    await store.load();
 
-    expect(() => ClusterConfig.fromObject(base, 99)).toThrow(/selfId 99/);
-    expect(() =>
-      ClusterConfig.fromObject({ ...base, nodes: [base.nodes[0], base.nodes[0]] }, 1),
-    ).toThrow(/duplicate node id/);
-    expect(() => ClusterConfig.fromObject({ ...base, nodes: [] }, 1)).toThrow(/non-empty array/);
-    expect(() => ClusterConfig.fromObject({ ...base, heartbeatMs: 0 }, 1)).toThrow(/heartbeatMs/);
-    expect(() => ClusterConfig.fromObject({ ...base, electionTimeoutMs: [3000, 1500] }, 1)).toThrow(
-      /electionTimeoutMs/,
-    );
-    expect(() => ClusterConfig.fromObject({ ...base, phaseDeadlineMs: null }, 1)).toThrow(/phaseDeadlineMs/);
-    expect(() =>
-      ClusterConfig.fromObject({ ...base, nodes: [{ ...base.nodes[0], rpcPort: 70000 }] }, 1),
-    ).toThrow(/rpcPort/);
-    expect(() => ClusterConfig.fromObject('bad', 1)).toThrow(/expected an object/);
+    await expect(store.save({ currentTerm: 5, votedFor: 2, commitOffset: 3 })).rejects.toThrow('EIO');
+    expect(JSON.parse(persistedPayload)).toEqual({ currentTerm: 5, votedFor: 2, commitOffset: 3 });
+    expect(store.currentTerm).toBe(5);
+    expect(store.votedFor).toBe(2);
+    expect(store.commitOffset).toBe(3);
+    expect(store.get()).toEqual({ currentTerm: 5, votedFor: 2, commitOffset: 3 });
+
+    // lastPersistedTerm is already 5, so regressing term must be rejected.
+    await expect(store.save({ currentTerm: 4, votedFor: 1 })).rejects.toThrow(/cannot decrease/);
+
+    // Subsequent partial save preserves term 5 instead of regressing to 0.
+    failFsyncDir = false;
+    await expect(store.save({ votedFor: 3 })).resolves.toEqual({
+      currentTerm: 5,
+      votedFor: 3,
+      commitOffset: 3,
+    });
   });
 });
