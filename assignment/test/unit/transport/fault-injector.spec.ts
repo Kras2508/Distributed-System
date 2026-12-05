@@ -1,4 +1,4 @@
-import { FaultInjector, createSeededRng } from '../../../src/transport/fault-injector';
+import { DEFAULT_FAULT_SEED, FaultInjector, createSeededRng } from '../../../src/transport/fault-injector';
 
 describe('UT-M1-05 FaultInjector', () => {
   it('UT-M1-05 setDrop(100) drops all messages and setDrop(0) delivers all', () => {
@@ -34,6 +34,28 @@ describe('UT-M1-05 FaultInjector', () => {
     expect(drops).toBeLessThan(80);
   });
 
+  it('UT-M1-05 default FaultInjector instances without seed or rng share deterministic seeded RNG', () => {
+    const fiA = new FaultInjector();
+    const fiB = new FaultInjector();
+    expect(fiA.seed).toBe(DEFAULT_FAULT_SEED);
+    expect(fiB.seed).toBe(DEFAULT_FAULT_SEED);
+
+    fiA.setDrop(50);
+    fiB.setDrop(50);
+
+    const resultsA: Array<number | null> = [];
+    const resultsB: Array<number | null> = [];
+    for (let i = 0; i < 100; i++) {
+      resultsA.push(fiA.decide(1, 2));
+      resultsB.push(fiB.decide(1, 2));
+    }
+
+    expect(resultsA).toEqual(resultsB);
+    const drops = resultsA.filter((r) => r === null).length;
+    expect(drops).toBeGreaterThan(20);
+    expect(drops).toBeLessThan(80);
+  });
+
   it('UT-M1-05 createSeededRng produces reproducible values in [0, 1) and supports custom rng', () => {
     const rng1 = createSeededRng(99);
     const rng2 = createSeededRng(99);
@@ -53,36 +75,29 @@ describe('UT-M1-05 FaultInjector', () => {
     expect(customFi.decide(1, 2)).toBe(0);
   });
 
-  it('UT-M1-05 partition blocks outsiders in both send and receive directions while allowing reachable peers', () => {
+  it('UT-M1-05 partition blocks any non-loopback traffic with an unreachable endpoint while allowing reachable peers and loopback', () => {
     const fi = new FaultInjector({ selfId: 1 });
     fi.partition([1, 2]);
 
-    // Reachable peer: allowed in both directions
+    // Both endpoints reachable: allowed in both directions
     expect(fi.decide(1, 2)).toBe(0);
     expect(fi.decide(2, 1)).toBe(0);
-    // Loopback: allowed
+    // Loopback: allowed even for nodes outside reachable
     expect(fi.decide(1, 1)).toBe(0);
+    expect(fi.decide(3, 3)).toBe(0);
 
-    // Outsider node 3: blocked in both send and receive directions
+    // Either endpoint outside reachable: blocked in both directions
     expect(fi.decide(1, 3)).toBeNull();
     expect(fi.decide(3, 1)).toBeNull();
+    expect(fi.decide(3, 4)).toBeNull();
 
-    // If selfId itself is not in reachable, external peers are blocked while loopback stays allowed
+    // Repartitioning updates the reachable set uniformly (including when selfId is excluded)
     fi.partition([2, 3]);
     expect(fi.decide(1, 2)).toBeNull();
     expect(fi.decide(2, 1)).toBeNull();
+    expect(fi.decide(2, 3)).toBe(0);
+    expect(fi.decide(3, 2)).toBe(0);
     expect(fi.decide(1, 1)).toBe(0);
-  });
-
-  it('UT-M1-05 partition without selfId acts as network-level filter requiring both endpoints reachable', () => {
-    const netFi = new FaultInjector();
-    netFi.partition([1, 2]);
-
-    expect(netFi.decide(1, 2)).toBe(0);
-    expect(netFi.decide(2, 1)).toBe(0);
-    expect(netFi.decide(1, 3)).toBeNull();
-    expect(netFi.decide(3, 1)).toBeNull();
-    expect(netFi.decide(3, 3)).toBe(0);
   });
 
   it('UT-M1-05 pause drops all traffic until fake clock reaches pausedUntil', () => {

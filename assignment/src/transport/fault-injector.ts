@@ -1,13 +1,16 @@
 import type { FaultInjectorPort, FaultRules } from '../shared/ports/fault-injector.port';
 import type { NodeId } from '../shared/types/envelope';
 
+/** Default deterministic PRNG seed used when neither `seed` nor `rng` is provided. */
+export const DEFAULT_FAULT_SEED = 1;
+
 /** Options for constructing a FaultInjector instance. */
 export interface FaultInjectorOptions {
-  /** Local node ID when this injector guards a single node's transport. */
+  /** Optional local node ID for caller clarity when guarding a single node's transport. */
   selfId?: NodeId;
-  /** Seed for the deterministic Mulberry32 PRNG (ignored if `rng` is provided). */
+  /** Seed for the deterministic Mulberry32 PRNG. Defaults to DEFAULT_FAULT_SEED (ignored if `rng` is provided). */
   seed?: number;
-  /** Custom PRNG returning values in [0, 1). Defaults to seeded Mulberry32 or Math.random. */
+  /** Custom PRNG returning values in [0, 1). Defaults to seeded Mulberry32 using `seed` or DEFAULT_FAULT_SEED. */
   rng?: () => number;
   /** Clock returning current time in milliseconds. Defaults to Date.now. */
   now?: () => number;
@@ -40,7 +43,8 @@ function assertFiniteInRange(value: number, name: string, min: number, max?: num
  * and temporary total pauses (simulating GC/process freezes).
  */
 export class FaultInjector implements FaultInjectorPort {
-  private readonly selfId?: NodeId;
+  readonly selfId?: NodeId;
+  readonly seed: number;
   private readonly rng: () => number;
   private readonly now: () => number;
   private state: FaultRules = {
@@ -52,7 +56,8 @@ export class FaultInjector implements FaultInjectorPort {
 
   constructor(options: FaultInjectorOptions = {}) {
     this.selfId = options.selfId;
-    this.rng = options.rng ?? (options.seed !== undefined ? createSeededRng(options.seed) : Math.random);
+    this.seed = options.seed ?? DEFAULT_FAULT_SEED;
+    this.rng = options.rng ?? createSeededRng(this.seed);
     this.now = options.now ?? (() => Date.now());
   }
 
@@ -80,11 +85,8 @@ export class FaultInjector implements FaultInjectorPort {
 
   /**
    * Restricts communication to nodes in `reachable`.
-   * When `selfId` is configured, peers outside `reachable` are blocked in both
-   * send and receive directions, and if `selfId` itself is excluded from `reachable`,
-   * all external peers are blocked. Loopback (`from === to`) remains allowed.
-   * When `selfId` is omitted (network-level injector), `from !== to` requires
-   * both endpoints to be in `reachable`.
+   * Any non-loopback message (`from !== to`) requires both `from` and `to`
+   * to be present in `reachable`. Loopback (`from === to`) remains allowed.
    */
   partition(reachable: NodeId[]): void {
     this.state.reachable = new Set(reachable);
@@ -129,9 +131,6 @@ export class FaultInjector implements FaultInjectorPort {
     const { reachable } = this.state;
     if (reachable === null || from === to) {
       return false;
-    }
-    if (this.selfId !== undefined && !reachable.has(this.selfId)) {
-      return true;
     }
     return !reachable.has(from) || !reachable.has(to);
   }
