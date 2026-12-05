@@ -97,6 +97,10 @@ describe('UT-M3-03 MetaStore', () => {
     const syncGate = new Promise<void>((resolve) => {
       releaseSync = resolve;
     });
+    let markSyncEntered!: () => void;
+    const syncEntered = new Promise<void>((resolve) => {
+      markSyncEntered = resolve;
+    });
     let writtenData = '';
 
     const dataDir = path.join('virtual', 'node-1');
@@ -122,6 +126,7 @@ describe('UT-M3-03 MetaStore', () => {
           },
           async sync() {
             calls.push('sync:start');
+            markSyncEntered();
             await syncGate;
             calls.push('sync:end');
           },
@@ -147,10 +152,7 @@ describe('UT-M3-03 MetaStore', () => {
       resolved = true;
     });
 
-    // Yield microtasks so save reaches sync() and blocks there.
-    for (let i = 0; i < 10; i++) {
-      await Promise.resolve();
-    }
+    await syncEntered;
     expect(resolved).toBe(false);
     expect(calls).toEqual([`open:${expectedTmp}:w`, 'write', 'sync:start']);
 

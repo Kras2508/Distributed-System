@@ -34,8 +34,8 @@ function assertPositiveNumber(value: unknown, field: string): number {
 }
 
 function assertPort(value: unknown, field: string): number {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 65535) {
-    throw new Error(`Invalid cluster config: ${field} must be an integer port in [0, 65535]`);
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 65535) {
+    throw new Error(`Invalid cluster config: ${field} must be an integer port in [1, 65535]`);
   }
   return value;
 }
@@ -74,6 +74,9 @@ function parseRawConfig(raw: unknown): RawClusterConfig {
   if (minTimeout > maxTimeout) {
     throw new Error('Invalid cluster config: electionTimeoutMs[0] must be <= electionTimeoutMs[1]');
   }
+  if (heartbeatMs >= minTimeout) {
+    throw new Error('Invalid cluster config: heartbeatMs must be < electionTimeoutMs[0]');
+  }
 
   if (!isRecord(raw.phaseDeadlineMs)) {
     throw new Error('Invalid cluster config: phaseDeadlineMs must be an object');
@@ -102,12 +105,12 @@ function parseRawConfig(raw: unknown): RawClusterConfig {
  */
 export class ClusterConfig {
   public readonly self: NodeInfo;
-  public readonly peers: NodeInfo[];
-  public readonly allNodes: NodeInfo[];
+  public readonly peers: readonly NodeInfo[];
+  public readonly allNodes: readonly NodeInfo[];
   public readonly heartbeatMs: number;
-  public readonly electionTimeoutMs: [number, number];
+  public readonly electionTimeoutMs: readonly [number, number];
   public readonly rpcTimeoutMs: number;
-  public readonly phaseDeadlineMs: PhaseDeadlineConfig;
+  public readonly phaseDeadlineMs: Readonly<PhaseDeadlineConfig>;
 
   private readonly nodesById: Map<NodeId, NodeInfo>;
 
@@ -127,12 +130,12 @@ export class ClusterConfig {
 
     this.nodesById = byId;
     this.self = self;
-    this.allNodes = [...byId.values()];
-    this.peers = this.allNodes.filter((node) => node.id !== selfId);
+    this.allNodes = Object.freeze([...byId.values()]);
+    this.peers = Object.freeze(this.allNodes.filter((node) => node.id !== selfId));
     this.heartbeatMs = parsed.heartbeatMs;
-    this.electionTimeoutMs = [parsed.electionTimeoutMs[0], parsed.electionTimeoutMs[1]];
+    this.electionTimeoutMs = Object.freeze([parsed.electionTimeoutMs[0], parsed.electionTimeoutMs[1]] as const);
     this.rpcTimeoutMs = parsed.rpcTimeoutMs;
-    this.phaseDeadlineMs = { ...parsed.phaseDeadlineMs };
+    this.phaseDeadlineMs = Object.freeze({ ...parsed.phaseDeadlineMs });
   }
 
   /**
