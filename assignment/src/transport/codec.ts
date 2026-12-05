@@ -20,9 +20,12 @@ const VALID_MESSAGE_TYPES: ReadonlySet<MessageType> = new Set<MessageType>([
 
 /** Base error for framing, JSON parsing, or envelope validation failures. */
 export class CodecError extends Error {
-  constructor(message: string) {
+  readonly partialFrames: Envelope[];
+
+  constructor(message: string, partialFrames: Envelope[] = []) {
     super(message);
     this.name = 'CodecError';
+    this.partialFrames = partialFrames;
   }
 }
 
@@ -31,8 +34,8 @@ export class FrameTooLargeError extends CodecError {
   readonly byteLength: number;
   readonly maxBytes: number;
 
-  constructor(byteLength: number, maxBytes: number = MAX_FRAME_BYTES) {
-    super(`Frame size ${byteLength} bytes exceeds limit of ${maxBytes} bytes`);
+  constructor(byteLength: number, maxBytes: number = MAX_FRAME_BYTES, partialFrames: Envelope[] = []) {
+    super(`Frame size ${byteLength} bytes exceeds limit of ${maxBytes} bytes`, partialFrames);
     this.name = 'FrameTooLargeError';
     this.byteLength = byteLength;
     this.maxBytes = maxBytes;
@@ -88,10 +91,10 @@ export class LengthPrefixDecoder {
 
       try {
         if (frameLength === 0) {
-          throw new CodecError('Frame length must be greater than 0');
+          throw new CodecError('Frame length must be greater than 0', frames);
         }
         if (frameLength > MAX_FRAME_BYTES) {
-          throw new FrameTooLargeError(frameLength, MAX_FRAME_BYTES);
+          throw new FrameTooLargeError(frameLength, MAX_FRAME_BYTES, frames);
         }
 
         const frameEnd = offset + 4 + frameLength;
@@ -99,11 +102,10 @@ export class LengthPrefixDecoder {
         frames.push(validateEnvelope(parseJson(rawJson)));
         offset = frameEnd;
       } catch (err) {
-        if (frames.length > 0) {
-          this.buffer = Buffer.from(working.subarray(offset));
-          return frames;
-        }
         this.buffer = Buffer.alloc(0);
+        if (frames.length > 0 && err instanceof CodecError && !(err instanceof FrameTooLargeError)) {
+          throw new CodecError(err.message, frames);
+        }
         throw err;
       }
     }
@@ -149,7 +151,7 @@ function validateEnvelope(value: unknown): Envelope {
   if (typeof record.requestId !== 'string') {
     throw new CodecError('Invalid envelope: missing or invalid "requestId"');
   }
-  if (!('payload' in record) || record.payload === undefined) {
+  if (!Object.prototype.hasOwnProperty.call(record, 'payload')) {
     throw new CodecError('Invalid envelope: missing "payload"');
   }
   if (record.replyTo !== undefined && typeof record.replyTo !== 'string') {

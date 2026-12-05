@@ -154,19 +154,38 @@ describe('UT-M1-01 LengthPrefixCodec & LengthPrefixDecoder', () => {
     expect(decoder.push(codec.encode(fresh))).toEqual([fresh]);
   });
 
-  it('UT-M1-01 preserves valid preceding frames when a mid-chunk frame is corrupt', () => {
+  it('UT-M1-01 throws immediately on mid-chunk error with partialFrames and clears buffer', () => {
     const codec = new LengthPrefixCodec();
     const decoder = new LengthPrefixDecoder();
     const validA = makeEnvelope({ requestId: '1-301', payload: { seq: 'A' } });
-    const corruptB = rawFrame('{corrupt-json-b');
     const validC = makeEnvelope({ requestId: '1-303', payload: { seq: 'C' } });
 
-    const chunk = Buffer.concat([codec.encode(validA), corruptB, codec.encode(validC)]);
-    expect(decoder.push(chunk)).toEqual([validA]);
-    expect(() => decoder.push(Buffer.alloc(0))).toThrow(CodecError);
+    const chunk = Buffer.concat([codec.encode(validA), rawFrame('{broken-json'), codec.encode(validC)]);
+    let caught: unknown;
+    try {
+      decoder.push(chunk);
+    } catch (err) {
+      caught = err;
+    }
 
-    // Decoder buffer is clean after throwing on the corrupt frame
+    expect(caught).toBeInstanceOf(CodecError);
+    expect((caught as CodecError).partialFrames).toEqual([validA]);
+
+    // Buffer was cleared immediately so subsequent valid chunks decode cleanly
     const validD = makeEnvelope({ requestId: '1-304', payload: { seq: 'D' } });
+    expect(decoder.push(codec.encode(validD))).toEqual([validD]);
+
+    // FrameTooLargeError mid-chunk also preserves partialFrames and clears buffer
+    const overHeader = Buffer.allocUnsafe(4);
+    overHeader.writeUInt32BE(MAX_FRAME_BYTES + 1, 0);
+    let tooLargeErr: unknown;
+    try {
+      decoder.push(Buffer.concat([codec.encode(validA), overHeader]));
+    } catch (err) {
+      tooLargeErr = err;
+    }
+    expect(tooLargeErr).toBeInstanceOf(FrameTooLargeError);
+    expect((tooLargeErr as FrameTooLargeError).partialFrames).toEqual([validA]);
     expect(decoder.push(codec.encode(validD))).toEqual([validD]);
   });
 
