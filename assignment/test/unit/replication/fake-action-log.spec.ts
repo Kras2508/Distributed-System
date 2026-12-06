@@ -371,6 +371,21 @@ describe('UT-M8-04 FakeActionLog (LSP contract of ActionLogPort)', () => {
     expect(backup.roleInfo()).toEqual({ role: 'GM', term: 5, leaderId: 2, ready: true });
     expect(backup.entries()[backup.entries().length - 1]).toEqual({ offset: 4, term: 5, type: 'NoOp', payload: {} });
 
+    // Stale term (< currentTerm but >= last entry term) is rejected with NO state change (FR-M3-05)
+    const stale = new FakeActionLog({ nodeId: 2, initialRole: { role: 'BACKUP', term: 2, leaderId: 5 } });
+    stale.replicateCommitted({ type: 'NoOp', payload: {} }, 2);
+    stale.setRole({ term: 5, leaderId: null });
+    expect(() => stale.replicateCommitted({ type: 'NoOp', payload: {} }, 3, 9)).toThrow(RangeError);
+    expect(stale.roleInfo()).toEqual({ role: 'BACKUP', term: 5, leaderId: null, ready: false });
+    expect(stale.entries()).toHaveLength(1);
+    stale.replicateCommitted({ type: 'NoOp', payload: {} }, 5, 6);
+    expect(stale.roleInfo()).toEqual({ role: 'BACKUP', term: 5, leaderId: 6, ready: false });
+
+    const staleCand = new FakeActionLog({ nodeId: 3, initialRole: { role: 'CANDIDATE', term: 6 } });
+    expect(() => staleCand.replicateCommitted({ type: 'NoOp', payload: {} }, 4, 1)).toThrow(RangeError);
+    expect(staleCand.roleInfo()).toEqual({ role: 'CANDIDATE', term: 6, leaderId: null, ready: false });
+    expect(staleCand.entries()).toEqual([]);
+
     // A same-term replicated entry steps a CANDIDATE down to BACKUP even when leaderId is omitted
     const candUnknownLeader = new FakeActionLog({ nodeId: 3, initialRole: { role: 'CANDIDATE', term: 6 } });
     candUnknownLeader.replicateCommitted({ type: 'NoOp', payload: {} }, 6);

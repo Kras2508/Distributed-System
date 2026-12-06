@@ -183,11 +183,14 @@ export class FakeActionLog implements ActionLogPort {
     return structuredClone(noOp);
   }
 
-  /** Entry of `term` sent by leader `leaderId`; higher term steps down (FR-M3-05), a GM rejects same/lower term. */
+  /**
+   * Entry of `term` sent by leader `leaderId`. Like Raft's term rule (FR-M3-05): term < currentTerm is rejected
+   * with no state change; a higher term steps down; a GM also rejects same-term replication (sole writer).
+   */
   replicateCommitted(entry: ProposedEntry, term: number = this.role.term, leaderId?: NodeId): LogEntry {
     this.assertAlive();
-    if (this.role.role === 'GM' && term <= this.role.term) {
-      throw new RangeError(`GM of term ${this.role.term} cannot receive replicated entries of term ${term}`);
+    if (term < this.role.term || (this.role.role === 'GM' && term === this.role.term)) {
+      throw new RangeError(`Stale replication: term ${term} rejected by ${this.role.role} of term ${this.role.term}`);
     }
     assertValidTerm(term, this.lastEntryTerm());
     if (leaderId === this.nodeId) throw new RangeError('Replicated entries must come from another leader');
