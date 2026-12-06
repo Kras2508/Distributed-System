@@ -229,6 +229,22 @@ describe('UT-M8-04 FakeActionLog (LSP contract of ActionLogPort)', () => {
     expect(log.handlerErrors).toEqual([]);
   });
 
+  it('UT-M8-04 delivers current offset when a handler registers another onCommitted listener mid-apply', async () => {
+    const log = new FakeActionLog();
+    const lateReceived: number[] = [];
+
+    log.onCommitted((entry) => {
+      if (entry.offset === 2) {
+        log.onCommitted((lateEntry) => lateReceived.push(lateEntry.offset));
+      }
+    });
+
+    await log.propose({ type: 'PhaseClosed', payload: { phase: 'NIGHT', round: 1, reason: 'all' } });
+    await log.propose({ type: 'NightResolved', payload: { round: 1, deaths: [], seerResult: null } });
+
+    expect(lateReceived).toEqual([1, 2, 3]);
+  });
+
   it('UT-M8-04 respects autoApply=false across constructor, propose, and commitNoOp until flushApplied() runs', async () => {
     const log = new FakeActionLog({ autoApply: false });
     const received: number[] = [];

@@ -54,7 +54,7 @@ export class FakeActionLog implements ActionLogPort {
   private readonly steppedDownTerms = new Set<number>();
   private appliedOffset = 0;
   private flushing = false;
-  private readonly commitHandlers: Array<(entry: LogEntry) => void> = [];
+  private readonly commitHandlers: Array<{ fn: (entry: LogEntry) => void; delivered: number }> = [];
   private readonly roleHandlers: Array<(info: RoleInfo) => void> = [];
 
   constructor(options: FakeActionLogOptions = {}) {
@@ -94,17 +94,19 @@ export class FakeActionLog implements ActionLogPort {
 
   onCommitted(handler: (entry: LogEntry) => void): void {
     this.assertAlive();
+    const record = { fn: handler, delivered: 0 };
     const prevFlushing = this.flushing;
     this.flushing = true;
     try {
       for (let i = 0; i < this.appliedOffset; i += 1) {
+        record.delivered = i + 1;
         if (!this.invokeHandler(handler, this.committed[i])) break;
       }
     } finally {
       this.flushing = prevFlushing;
     }
     this.assertAlive();
-    this.commitHandlers.push(handler);
+    this.commitHandlers.push(record);
     if (!this.flushing && this.autoApply) this.drainApply();
   }
 
@@ -260,8 +262,11 @@ export class FakeActionLog implements ActionLogPort {
     try {
       while (!this.crashed && this.appliedOffset < this.committed.length) {
         const next = this.committed[this.appliedOffset];
-        for (const handler of [...this.commitHandlers]) {
-          if (!this.invokeHandler(handler, next)) break;
+        for (let i = 0; i < this.commitHandlers.length && !this.crashed; i += 1) {
+          const entry = this.commitHandlers[i];
+          if (entry.delivered >= next.offset) continue;
+          entry.delivered = next.offset;
+          if (!this.invokeHandler(entry.fn, next)) break;
         }
         if (!this.crashed) this.appliedOffset = next.offset;
       }
