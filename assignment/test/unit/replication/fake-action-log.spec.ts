@@ -371,6 +371,11 @@ describe('UT-M8-04 FakeActionLog (LSP contract of ActionLogPort)', () => {
     expect(backup.roleInfo()).toEqual({ role: 'GM', term: 5, leaderId: 2, ready: true });
     expect(backup.entries()[backup.entries().length - 1]).toEqual({ offset: 4, term: 5, type: 'NoOp', payload: {} });
 
+    // A same-term replicated entry steps a CANDIDATE down to BACKUP even when leaderId is omitted
+    const candUnknownLeader = new FakeActionLog({ nodeId: 3, initialRole: { role: 'CANDIDATE', term: 6 } });
+    candUnknownLeader.replicateCommitted({ type: 'NoOp', payload: {} }, 6);
+    expect(candUnknownLeader.roleInfo()).toEqual({ role: 'BACKUP', term: 6, leaderId: null, ready: false });
+
     // A same-term replicated entry from a newly learned leader updates leaderId (CANDIDATE -> BACKUP)
     const candidate = new FakeActionLog({ nodeId: 3, initialRole: { role: 'CANDIDATE', term: 6 } });
     candidate.replicateCommitted({ type: 'NoOp', payload: {} }, 6, 4);

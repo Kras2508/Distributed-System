@@ -67,7 +67,7 @@ export class FakeActionLog implements ActionLogPort {
     assertValidTerm(term, 0);
     if (role !== 'GM' && init.ready === true) throw new RangeError('Only a GM node can be ready');
     const leaderId = init.leaderId !== undefined ? init.leaderId : role === 'GM' ? this.nodeId : null;
-    this.assertLeaderShape(role, leaderId);
+    assertLeaderShape(role, leaderId, this.nodeId);
     if (leaderId !== null) this.recordTermLeader(term, leaderId);
 
     this.role = { role, term, leaderId, ready: false };
@@ -138,7 +138,7 @@ export class FakeActionLog implements ActionLogPort {
           : role === 'CANDIDATE' || this.role.role === 'GM' || term > this.role.term
             ? null
             : this.role.leaderId;
-    this.assertLeaderShape(role, leaderId);
+    assertLeaderShape(role, leaderId, this.nodeId);
 
     const enteringGM = role === 'GM' && (this.role.role !== 'GM' || term > this.role.term);
     if (enteringGM && (term <= this.lastEntryTerm() || this.steppedDownTerms.has(term))) {
@@ -198,9 +198,10 @@ export class FakeActionLog implements ActionLogPort {
       if (this.role.role === 'GM') this.steppedDownTerms.add(this.role.term);
       this.role = { role: 'BACKUP', term, leaderId: newLeader, ready: false };
       this.emitRoleChanged();
-    } else if (leaderId !== undefined && leaderId !== this.role.leaderId) {
-      this.recordTermLeader(this.role.term, leaderId);
-      this.role = { role: 'BACKUP', term: this.role.term, leaderId, ready: false };
+    } else if (this.role.role === 'CANDIDATE' || (leaderId !== undefined && leaderId !== this.role.leaderId)) {
+      const nextLeader = leaderId ?? this.role.leaderId;
+      if (nextLeader !== null) this.recordTermLeader(this.role.term, nextLeader);
+      this.role = { role: 'BACKUP', term: this.role.term, leaderId: nextLeader, ready: false };
       this.emitRoleChanged();
     }
     const logEntry = this.appendEntry(entry, term);
@@ -222,15 +223,6 @@ export class FakeActionLog implements ActionLogPort {
 
   private assertAlive(): void {
     if (this.crashed) throw this.crashed;
-  }
-
-  private assertLeaderShape(role: RoleInfo['role'], leaderId: NodeId | null): void {
-    if (role === 'GM' && leaderId !== this.nodeId) {
-      throw new RangeError(`GM leaderId must be self (${this.nodeId}), got ${leaderId}`);
-    }
-    if (role !== 'GM' && leaderId === this.nodeId) {
-      throw new RangeError(`A ${role} cannot name itself (${this.nodeId}) as leader`);
-    }
   }
 
   private lastEntryTerm(): number {
@@ -296,4 +288,9 @@ function assertValidTerm(term: number, minTerm: number): void {
   if (!Number.isSafeInteger(term) || term < minTerm) {
     throw new RangeError(`Term must be an integer >= ${minTerm}, got ${term}`);
   }
+}
+
+function assertLeaderShape(role: RoleInfo['role'], leaderId: NodeId | null, selfId: NodeId): void {
+  if (role === 'GM' && leaderId !== selfId) throw new RangeError(`GM leaderId must be self (${selfId}), got ${leaderId}`);
+  if (role !== 'GM' && leaderId === selfId) throw new RangeError(`A ${role} cannot name itself (${selfId}) as leader`);
 }
