@@ -145,7 +145,7 @@ describe('UT-M8-04 FakeActionLog (LSP contract of ActionLogPort)', () => {
     expect(log.commitNoOp()).toEqual({ offset: 1, term: 1, type: 'NoOp', payload: {} });
     expect(log.roleInfo().ready).toBe(true);
 
-    // propose() ALWAYS resolves once committed (only rejects with NotLeaderError per ActionLogPort)
+    // In onHandlerError mode, propose() always resolves once committed even when a handler throws
     const outer = await log.propose({
       type: 'PhaseClosed',
       payload: { phase: 'NIGHT', round: 1, reason: 'all' },
@@ -182,6 +182,7 @@ describe('UT-M8-04 FakeActionLog (LSP contract of ActionLogPort)', () => {
 
     // Every later operation fails loudly
     await expect(log.propose({ type: 'NoOp', payload: {} })).rejects.toBeInstanceOf(FakeLogCrashedError);
+    expect(() => log.lastApplied()).toThrow(FakeLogCrashedError);
     expect(() => log.onCommitted(() => undefined)).toThrow(FakeLogCrashedError);
     expect(() => log.flushApplied()).toThrow(FakeLogCrashedError);
     expect(() => log.setRole({ term: 2 })).toThrow(FakeLogCrashedError);

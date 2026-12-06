@@ -113,6 +113,7 @@ export class FakeActionLog implements ActionLogPort {
   }
 
   lastApplied(): number {
+    this.assertAlive();
     return this.appliedOffset;
   }
 
@@ -259,10 +260,10 @@ export class FakeActionLog implements ActionLogPort {
     try {
       while (!this.crashed && this.appliedOffset < this.committed.length) {
         const next = this.committed[this.appliedOffset];
-        this.appliedOffset = next.offset;
         for (const handler of [...this.commitHandlers]) {
           if (!this.invokeHandler(handler, next)) break;
         }
+        if (!this.crashed) this.appliedOffset = next.offset;
       }
     } finally {
       this.flushing = false;
