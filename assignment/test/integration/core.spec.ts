@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as net from 'node:net';
 import * as os from 'node:os';
@@ -6,10 +7,22 @@ import { startCore, type Core } from '../../src/bootstrap/core';
 import type { RawClusterConfig } from '../../src/cluster/cluster-config';
 import { MetaStore } from '../../src/cluster/meta-store';
 import { LogStore } from '../../src/replication/log-store';
-import { computeStateHash, SnapshotStore } from '../../src/replication/snapshot-store';
+import { SnapshotStore } from '../../src/replication/snapshot-store';
 import type { LogEntry } from '../../src/shared/ports/action-log.port';
 import type { ProcessedResult } from '../../src/shared/ports/hooks.port';
 import type { ForwardArgs } from '../../src/shared/types/envelope';
+
+/** Test-only stand-in for the game hash algorithm that startCore receives via CoreDeps.hashState. */
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    const rec = value as Record<string, unknown>;
+    return `{${Object.keys(rec).sort().map((k) => `${JSON.stringify(k)}:${stableJson(rec[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+const computeStateHash = (state: unknown): string =>
+  crypto.createHash('sha256').update(stableJson(state), 'utf8').digest('hex');
 
 jest.setTimeout(20_000);
 
@@ -102,6 +115,7 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
       dataDir,
       lookupProcessed: (requestId) => processed.get(requestId),
       stateHash: () => computeStateHash(committed.map((e) => ({ offset: e.offset, type: e.type }))),
+      hashState: computeStateHash,
     });
     activeCores.push(core);
 
@@ -193,7 +207,7 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
 
     const meta = new MetaStore(dataDir);
     const log = new LogStore(dataDir);
-    const snapshots = new SnapshotStore(dataDir);
+    const snapshots = new SnapshotStore(dataDir, { hashState: computeStateHash });
 
     const entries: LogEntry[] = [
       { term: 1, offset: 1, type: 'NoOp', payload: {} },

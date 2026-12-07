@@ -39,6 +39,14 @@ export interface CoreDeps {
   dataDir: string;
   lookupProcessed: ProcessedLookup;
   stateHash: StateHashProvider;
+  /**
+   * The game's state hash algorithm (src/game/hash.ts `hashState`), needed only if the game saves
+   * snapshots with an object `state`. Per hooks.port, `state` is normally the canonical JSON string,
+   * which SnapshotStore verifies as sha256(state) without knowing the format (docs/05 §5.4).
+   */
+  hashState?: (state: unknown) => string;
+  /** Optional sink for why `snapshot.json` was discarded on startup (e.g. `logger.warn`). */
+  onSnapshotDiscarded?: (reason: string) => void;
 }
 
 export interface Core {
@@ -62,7 +70,10 @@ export async function startCore(deps: CoreDeps): Promise<Core> {
 
   const meta = new MetaStore(deps.dataDir);
   const log = new LogStore(deps.dataDir);
-  const snapshots = new SnapshotStore(deps.dataDir);
+  const snapshots = new SnapshotStore(deps.dataDir, {
+    hashState: deps.hashState,
+    onDiscard: deps.onSnapshotDiscarded,
+  });
 
   await meta.load();
   await log.load();
