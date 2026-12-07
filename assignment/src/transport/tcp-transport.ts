@@ -16,7 +16,7 @@ export type TcpTransportOptions = {
   selfId: NodeId;
   host?: string;
   rpcPort: number;
-  peers: TcpPeerEndpoint[];
+  peers: readonly TcpPeerEndpoint[];
   faultInjector: FaultInjectorPort;
   codec?: LengthPrefixCodec;
   initialBackoffMs?: number;
