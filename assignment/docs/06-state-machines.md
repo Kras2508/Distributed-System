@@ -2,24 +2,9 @@
 
 ## 6.1 Vai trò của node (M3)
 
-```mermaid
-stateDiagram-v2
-  [*] --> Backup : khởi động (nạp meta + snapshot + replay)
-  Backup --> Candidate : hết election timeout\n(không nghe heartbeat 1,5–3 s)
-  Candidate --> Candidate : hết timeout, không ai thắng\n→ term + 1, bầu lại
-  Candidate --> GM : nhận ≥ 3/5 phiếu trong cùng term
-  Candidate --> Backup : thấy message có term ≥ của mình\ntừ GM hợp lệ, hoặc term lớn hơn
-  GM --> Backup : thấy term lớn hơn
-  GM --> Backup : check-quorum thất bại\n(không nghe đa số trong 1 election timeout)
+![Vai trò của node](diagrams/png/06a-vai-tro-node.png)
 
-  state GM {
-    state "Chờ NoOp" as WaitNoOp
-    state "Phục vụ" as Serving
-    [*] --> WaitNoOp
-    WaitNoOp --> Serving : NoOp của term mình commit
-    Serving --> Serving : propose / replicate / commit
-  }
-```
+<sub>Nguồn PlantUML: [diagrams/06a-vai-tro-node.puml](diagrams/06a-vai-tro-node.puml)</sub>
 
 | Trạng thái | Việc làm | Bất biến |
 |---|---|---|
@@ -30,50 +15,50 @@ stateDiagram-v2
 
 ## 6.2 Pha của ván chơi (M7)
 
-```mermaid
-stateDiagram-v2
-  [*] --> Lobby
-  Lobby --> Lobby : PlayerJoined
-  Lobby --> Night : GameStarted{seed}\n+ PhaseStarted{Night, 1}
+![Pha của ván chơi](diagrams/png/06b-pha-van-choi.png)
 
-  state Night {
-    [*] --> NightOpen
-    NightOpen --> NightOpen : NightAction (ghi đè cùng actor)
-    NightOpen --> NightClosed : PhaseClosed{all | timeout}
-    NightClosed --> [*] : NightResolved{deaths, seerResult}
-  }
-
-  state Day {
-    [*] --> DayOpen
-    DayOpen --> DayOpen : CastVote (ghi đè cùng voter)
-    DayOpen --> DayClosed : PhaseClosed{all | timeout}
-    DayClosed --> [*] : VoteTallied{hanged}
-  }
-
-  Night --> Ended : WinChecker có người thắng
-  Night --> Day : PhaseStarted{Day, r}
-  Day --> Ended : WinChecker có người thắng
-  Day --> Night : PhaseStarted{Night, r + 1}
-  Ended --> [*] : GameEnded{winner}
-```
+<sub>Nguồn PlantUML: [diagrams/06b-pha-van-choi.puml](diagrams/06b-pha-van-choi.puml)</sub>
 
 Mọi mũi tên đều là **một entry đã commit**. Không có chuyển trạng thái nào xảy ra chỉ vì timer cục bộ:
 timer của GM chỉ làm GM *propose* `PhaseClosed{timeout}`, còn trạng thái đổi khi entry đó commit.
 
 ## 6.3 Kết nối của client (M8)
 
-```mermaid
-stateDiagram-v2
-  [*] --> Connecting
-  Connecting --> Connected : socket mở (node i)
-  Connecting --> Connecting : thất bại → node (i+1) mod 5
-  Connected --> Joined : join OK (lưu playerId, token)
-  Joined --> Joined : lệnh → chờ ACK; sự kiện → lastOffset = offset
-  Joined --> Waiting : node báo "đang chờ GM"
-  Waiting --> Joined : GM mới sẵn sàng, ACK đến
-  Joined --> Reconnecting : socket đóng / ping timeout
-  Waiting --> Reconnecting : socket đóng
-  Reconnecting --> Resumed : resume{playerId, token, lastOffset} OK ở node khác
-  Resumed --> Joined : gửi lại request chưa ACK (requestId cũ)
-  Reconnecting --> Reconnecting : node tiếp theo
-```
+![Kết nối của client](diagrams/png/06c-ket-noi-client.png)
+
+<sub>Nguồn PlantUML: [diagrams/06c-ket-noi-client.puml](diagrams/06c-ket-noi-client.puml)</sub>
+
+## 6.4 Luật trong `apply` và mã lỗi
+
+Thứ tự kiểm cho mỗi entry có `requestId`: (1) `requestId` đã có trong `processed` → trả kết quả cũ, state
+không đổi; (2) `clientSeq ≤` seq đã commit của client đó → `Rejected(STALE)`; (3) luật của loại entry.
+Lỗi luật vẫn được ghi vào `processed` để retry nhận cùng kết quả (ADR-02).
+
+| Entry | Điều kiện | Mã lỗi |
+|---|---|---|
+| `PlayerJoined` | Còn ở `LOBBY` và chưa có seed | `GAME_STARTED` |
+| | `playerId` chưa có trong phòng | `BAD_TARGET` |
+| | Tối đa 10 người | `ROOM_FULL` |
+| `GameStarted` | Còn ở `LOBBY` và chưa có seed | `GAME_STARTED` |
+| | `requestedBy` là host | `NOT_HOST` |
+| | Ít nhất 5 người | `NOT_ENOUGH_PLAYERS` |
+| `NightAction`, `CastVote` | Đúng pha (`NIGHT` / `DAY`) | `WRONG_PHASE` |
+| | Pha chưa đóng | `PHASE_CLOSED` |
+| | Người gửi còn sống | `NOT_ALIVE` |
+| | Đúng vai với hành động (`kill` = Sói, `protect` = Bảo vệ, `inspect` = Tiên tri) | `WRONG_ROLE` |
+| | Mục tiêu còn sống | `BAD_TARGET` |
+| | Sói không cắn Sói; Tiên tri không soi chính mình | `BAD_TARGET` |
+| | Bảo vệ không bảo vệ cùng một người hai đêm liền | `SAME_PROTECT_TWICE` |
+
+Entry hệ thống (do PhaseController propose) không bị reject mà **bỏ qua** (`ignored`, không đổi state)
+khi không khớp, nên entry trùng sau failover là vô hại:
+
+- `GameStarted` chia vai nhưng pha **vẫn là `LOBBY`**; pha chỉ đổi khi `PhaseStarted{NIGHT, 1}` commit.
+  Một entry làm đúng một việc; PhaseController là bên mở pha.
+- `PhaseStarted` chỉ nhận đêm 1 (sau `GameStarted`), ngày cùng round (sau `NightResolved`) hoặc đêm kế
+  (sau `VoteTallied`). Sai thứ tự → bỏ qua.
+- `PhaseClosed` sai pha/round hoặc pha đã đóng → bỏ qua. `NightResolved`/`VoteTallied` thứ hai cùng
+  round → bỏ qua (ADR-03). `GameEnded` khi đã `ENDED` → bỏ qua.
+
+Kiểm phiếu (`VoteTallier`) dùng **đa số tương đối** (plurality): người có nhiều phiếu nhất (hơn hẳn mọi
+người khác) bị treo; hoà ở đỉnh hoặc không ai bỏ phiếu → không ai bị treo (ADR-14).

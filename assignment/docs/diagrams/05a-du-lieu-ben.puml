@@ -1,0 +1,38 @@
+@startuml
+!include style.iuml
+skinparam ranksep 60
+skinparam nodesep 50
+class CLUSTER_MEMBER <<cấu hình>> {
+  +nodeId: int {PK}
+  +host: string
+  +wsPort: int
+  +rpcPort: int
+  +adminPort: int
+  {field} +status: alive | suspected (bộ nhớ)
+}
+class NODE_META <<meta.json>> {
+  +nodeId: int {PK, FK}
+  +currentTerm: int {không giảm}
+  +votedFor: int | null
+  +commitOffset: int
+}
+class LOG_ENTRY <<log.jsonl>> {
+  +offset: int {PK}
+  +term: int
+  +type: EntryType
+  +requestId: string | null {unique}
+  +clientId: string
+  +clientSeq: int
+  +payload: json
+  +lamport: int {chỉ để quan sát}
+}
+class SNAPSHOT <<snapshot.json>> {
+  +lastIncludedOffset: int
+  +lastIncludedTerm: int
+  +state: string {canonical JSON của GameState}
+  {field} +stateHash: string {sha256(state)}
+}
+CLUSTER_MEMBER "1" -- "1" NODE_META : có
+CLUSTER_MEMBER "1" -- "0..*" LOG_ENTRY : giữ bản sao
+CLUSTER_MEMBER "1" -- "0..1" SNAPSHOT : giữ
+@enduml

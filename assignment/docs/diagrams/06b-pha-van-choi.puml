@@ -1,0 +1,28 @@
+@startuml
+!include style.iuml
+skinparam ranksep 80
+skinparam nodesep 110
+state Lobby : PlayerJoined / thêm người chơi\nGameStarted{seed} / chia vai
+state Night {
+  state NightOpen : NightAction / ghi đè cùng actor
+  state NightClosed
+  [*] --> NightOpen
+  NightOpen --> NightClosed : PhaseClosed{all | timeout}
+  NightClosed --> [*] : NightResolved
+}
+state Day {
+  state DayOpen : CastVote / ghi đè cùng voter
+  state DayClosed
+  [*] --> DayOpen
+  DayOpen --> DayClosed : PhaseClosed{all | timeout}
+  DayClosed --> [*] : VoteTallied
+}
+state Ended
+[*] --> Lobby
+Lobby --> Night : PhaseStarted{NIGHT, 1}
+Night --> Day : PhaseStarted\n{DAY, r}
+Day --> Night : PhaseStarted\n{NIGHT, r + 1}
+Night --> Ended : GameEnded{winner}
+Day --> Ended : GameEnded{winner}
+Ended --> [*]
+@enduml

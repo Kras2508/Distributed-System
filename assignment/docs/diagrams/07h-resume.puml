@@ -1,0 +1,20 @@
+@startuml
+!include style.iuml
+autonumber
+actor Client as C
+participant "Node 2\n(cửa ngõ cũ)" as N2
+participant "Node 3" as N3
+participant "GM" as GM
+C -> N2 : castVote {requestId p1-20, seq 20}
+N2 ->x C : node 2 chết, socket đóng
+C -> C : pending = {p1-20}, chọn node kế tiếp
+C -> N3 : resume {playerId p1, token, lastOffset 61}
+N3 -> N3 : sha256(token) == players[p1].tokenHash ?
+N3 --> C : sự kiện offset 62..70\n(chỉ topic game, player:p1, wolves nếu là Sói)
+C -> N3 : castVote {requestId p1-20, seq 20} (gửi lại)
+N3 -> GM : Forward
+GM -> GM : nếu p1-20 đã commit → trả offset cũ,\nngược lại append
+GM --> N3 : ForwardReply {offset k}
+N3 --> C : ack ok → xoá p1-20 khỏi pending
+note over C, N3 : ACK lỗi tạm thời (TIMEOUT, NOT_LEADER, NOT_READY, NO_RESULT)\n→ client giữ lệnh trong pending, gửi lại cùng requestId sau
+@enduml

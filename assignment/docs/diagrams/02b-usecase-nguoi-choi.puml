@@ -1,0 +1,23 @@
+@startuml
+!include style.iuml
+skinparam ranksep 80
+actor "Người chơi" as P
+rectangle "Hệ thống WolfNet" {
+  usecase "UC01\nTham gia phòng" as UC01
+  usecase "UC05\nXem kết quả đêm" as UC05
+  usecase "UC07\nXem kết quả ngày\nvà kết thúc ván" as UC07
+  usecase "UC03\nNhận vai bí mật" as UC03
+  usecase "UC06\nBỏ phiếu treo cổ" as UC06
+  usecase "UC08\nKết nối lại (Resume)" as UC08
+  usecase "UC09\nXác thực token" as UC09
+}
+P --- UC01
+P --- UC05
+P --- UC07
+P --- UC03
+P --- UC06
+P --- UC08
+UC03 ..> UC09 : <<include>>
+UC06 ..> UC09 : <<include>>
+UC08 ..> UC09 : <<include>>
+@enduml

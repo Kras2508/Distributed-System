@@ -1,0 +1,19 @@
+@startuml
+!include style.iuml
+autonumber
+actor Client as C
+participant "Node 2\n(cửa ngõ)" as N2
+participant "GM cũ" as GM5
+participant "GM mới" as GM4
+C -> N2 : castVote {requestId p7-12, seq 12}
+N2 -> GM5 : Forward
+GM5 -> GM5 : commit offset 42 trên đa số
+GM5 ->x N2 : ForwardReply (GM crash, reply mất)
+N2 -> N2 : RPC timeout → giữ lệnh, hỏi WhoIsGM
+note over GM4 : bầu cử xong (7.4),\nNoOp 43 commit
+N2 -> GM4 : Forward lại cùng requestId p7-12
+GM4 -> GM4 : processed[p7-12] = offset 42\n(dựng từ log)
+GM4 --> N2 : ForwardReply {offset 42, kết quả cũ},\nkhông ghi thêm
+N2 --> C : ack ok
+note over C, GM4 : Biến thể clientSeq: client đã đổi ý gửi seq 13 (vote An) → commit;\nretry seq 12 đến sau với requestId khác → 12 ≤ 13 → Rejected(STALE)
+@enduml

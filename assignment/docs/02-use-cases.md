@@ -13,142 +13,34 @@
 
 GM **không** phải actor: GM là một vai trò bên trong hệ thống (node đang là leader).
 
-## 2.2 Diagram (Mermaid)
+## 2.2 Diagram
 
-Tách hai hình cho dễ đọc: (a) người chơi, (b) vận hành và hệ thống.
+Ký hiệu UML chuẩn (PlantUML). Tách bốn hình cho dễ đọc: (a) kế thừa actor, (b) use case của người chơi,
+(c) hành động đêm, (d) vận hành và hệ thống. Render lại bằng `scripts/render-uml.sh`.
 
-### (a) Use case của người chơi
+### (a) Kế thừa actor
 
-```mermaid
-flowchart LR
-  P(["👤 Người chơi"])
-  H(["👤 Chủ phòng"])
-  W(["👤 Sói"])
-  G(["👤 Bảo vệ"])
-  S(["👤 Tiên tri"])
+![Kế thừa actor](diagrams/png/02a-actor-ke-thua.png)
 
-  subgraph WolfNet["Hệ thống WolfNet"]
-    direction TB
-    UC01(["UC01 Tham gia phòng"])
-    UC02(["UC02 Bắt đầu ván"])
-    UC03(["UC03 Nhận vai bí mật"])
-    UC05(["UC05 Xem kết quả đêm"])
-    UC06(["UC06 Bỏ phiếu treo cổ"])
-    UC07(["UC07 Xem kết quả ngày / kết thúc"])
-    UC08(["UC08 Kết nối lại (Resume)"])
-    UC04a(["UC04a Cắn"])
-    UC04b(["UC04b Bảo vệ"])
-    UC04c(["UC04c Soi"])
-    UC04(["UC04 Hành động đêm"])
-    UC09(["UC09 Xác thực token"])
-  end
+<sub>Nguồn PlantUML: [diagrams/02a-actor-ke-thua.puml](diagrams/02a-actor-ke-thua.puml)</sub>
 
-  P --- UC01 & UC03 & UC05 & UC06 & UC07 & UC08
-  H --- UC02
-  W --- UC04a
-  G --- UC04b
-  S --- UC04c
-  H -. kế thừa .-> P
-  W -. kế thừa .-> P
-  G -. kế thừa .-> P
-  S -. kế thừa .-> P
-  UC04a -. extend .-> UC04
-  UC04b -. extend .-> UC04
-  UC04c -. extend .-> UC04
-  UC03 & UC04 & UC06 & UC08 -. include .-> UC09
-```
+### (b) Use case của người chơi
 
-### (b) Use case vận hành và hệ thống
+![Use case của người chơi](diagrams/png/02b-usecase-nguoi-choi.png)
 
-```mermaid
-flowchart LR
-  O(["👤 Người vận hành"])
-  T(["⏱ Đồng hồ pha"])
-  subgraph WolfNet["Hệ thống WolfNet"]
-    direction TB
-    UC11(["UC11 Xem trạng thái cụm"])
-    UC12(["UC12 Tiêm lỗi"])
-    UC13(["UC13 Khởi động lại node"])
-    UC14(["UC14 Gộp log theo Lamport"])
-    UC10(["UC10 Đóng pha (barrier)"])
-    UC04(["UC04 Hành động đêm"])
-    UC06(["UC06 Bỏ phiếu treo cổ"])
-    UC07(["UC07 Kết thúc ván"])
-    UC15(["UC15 Ghi kết quả ván (2PC, Could)"])
-  end
-  ST(["🗄 Stats service"])
-  O --- UC11 & UC12 & UC13 & UC14
-  T --- UC10
-  UC04 -. kết thúc bằng .-> UC10
-  UC06 -. kết thúc bằng .-> UC10
-  UC07 -. include .-> UC15
-  UC15 --- ST
-```
+<sub>Nguồn PlantUML: [diagrams/02b-usecase-nguoi-choi.puml](diagrams/02b-usecase-nguoi-choi.puml)</sub>
 
-## 2.3 Diagram (PlantUML, dùng cho báo cáo nếu cần ký hiệu UC chuẩn)
+### (c) Hành động đêm
 
-```plantuml
-@startuml
-left to right direction
-skinparam packageStyle rectangle
-actor "Người chơi" as P
-actor "Chủ phòng" as H
-actor "Sói" as W
-actor "Bảo vệ" as G
-actor "Tiên tri" as S
-actor "Người vận hành" as O
-actor "Đồng hồ pha" as T <<system>>
-actor "Stats service" as ST <<system>>
-H --|> P
-W --|> P
-G --|> P
-S --|> P
-rectangle "WolfNet (cụm 5 node)" {
-  usecase "UC01 Tham gia phòng" as UC01
-  usecase "UC02 Bắt đầu ván" as UC02
-  usecase "UC03 Nhận vai bí mật" as UC03
-  usecase "UC04 Hành động đêm" as UC04
-  usecase "UC04a Cắn" as UC04a
-  usecase "UC04b Bảo vệ" as UC04b
-  usecase "UC04c Soi" as UC04c
-  usecase "UC05 Xem kết quả đêm" as UC05
-  usecase "UC06 Bỏ phiếu treo cổ" as UC06
-  usecase "UC07 Xem kết quả / kết thúc" as UC07
-  usecase "UC08 Kết nối lại" as UC08
-  usecase "UC09 Xác thực token" as UC09
-  usecase "UC10 Đóng pha (barrier)" as UC10
-  usecase "UC11 Xem trạng thái cụm" as UC11
-  usecase "UC12 Tiêm lỗi" as UC12
-  usecase "UC13 Khởi động lại node" as UC13
-  usecase "UC14 Gộp log Lamport" as UC14
-  usecase "UC15 Ghi kết quả ván (2PC)" as UC15
-}
-P --> UC01
-P --> UC03
-P --> UC05
-P --> UC06
-P --> UC07
-P --> UC08
-H --> UC02
-W --> UC04a
-G --> UC04b
-S --> UC04c
-UC04a .> UC04 : <<extend>>
-UC04b .> UC04 : <<extend>>
-UC04c .> UC04 : <<extend>>
-UC03 .> UC09 : <<include>>
-UC04 .> UC09 : <<include>>
-UC06 .> UC09 : <<include>>
-UC08 .> UC09 : <<include>>
-T --> UC10
-O --> UC11
-O --> UC12
-O --> UC13
-O --> UC14
-UC07 .> UC15 : <<include>>
-UC15 --> ST
-@enduml
-```
+![Hành động đêm](diagrams/png/02c-usecase-hanh-dong-dem.png)
+
+<sub>Nguồn PlantUML: [diagrams/02c-usecase-hanh-dong-dem.puml](diagrams/02c-usecase-hanh-dong-dem.puml)</sub>
+
+### (d) Use case vận hành và hệ thống
+
+![Use case vận hành và hệ thống](diagrams/png/02d-usecase-van-hanh.png)
+
+<sub>Nguồn PlantUML: [diagrams/02d-usecase-van-hanh.puml](diagrams/02d-usecase-van-hanh.puml)</sub>
 
 ## 2.4 Đặc tả use case chính
 
@@ -167,8 +59,8 @@ UC15 --> ST
 |---|---|
 | Actor | Chủ phòng |
 | Tiền điều kiện | ≥ 5 người chơi, pha `Lobby` |
-| Luồng chính | 1. Chủ phòng gửi `start`. 2. GM sinh `seed`, append `GameStarted{seed}`, commit. 3. Mọi node `apply` → chia vai tất định từ seed. 4. GM append `PhaseStarted{Night, round 1, deadline}` |
-| Luồng phụ | Không phải chủ phòng / thiếu người → `Rejected` |
+| Luồng chính | 1. Chủ phòng gửi `start`. 2. Node cửa ngõ kiểm token, sinh `seed`, forward `GameStarted{seed, requestedBy}` tới GM; GM append, commit (ADR-08). 3. Mọi node `apply` → chia vai tất định từ seed, pha vẫn `Lobby`. 4. PhaseController trên GM thấy `GameStarted` đã commit → propose `PhaseStarted{NIGHT, 1, deadline}` |
+| Luồng phụ | Không phải chủ phòng → `Rejected(NOT_HOST)`; dưới 5 người → `Rejected(NOT_ENOUGH_PLAYERS)`; đã bắt đầu → `Rejected(GAME_STARTED)` |
 | Hậu điều kiện | Mọi node có cùng bảng vai; mỗi client nhận vai qua topic `player:<id>`, Sói nhận đồng đội qua `wolves` |
 | FR | FR-M7-02, FR-M7-03 |
 
@@ -213,7 +105,7 @@ UC15 --> ST
 | Mục | Nội dung |
 |---|---|
 | Actor | Người vận hành |
-| Luồng chính | `npm run admin -- <lệnh>` gọi HTTP admin của node: `kill`, `pause <s>`, `drop <pct>`, `delay <ms>`, `partition <A|B>`, `heal` |
+| Luồng chính | `npm run admin -- <lệnh>` gọi HTTP admin của node: `kill`, `kill-after <entryType>`, `pause <s>`, `drop <pct>`, `delay <ms>`, `partition <A|B>`, `heal`. Đích có thể là id node hoặc `gm` (CLI hỏi `/status` mọi node, chọn GM có term cao nhất) |
 | Hậu điều kiện | Transport của node áp dụng quy tắc lỗi; message admin không bị ảnh hưởng |
 | FR | FR-M9-01..05 |
 

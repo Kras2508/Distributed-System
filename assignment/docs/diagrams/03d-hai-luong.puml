@@ -1,0 +1,26 @@
+@startuml
+!include style.iuml
+skinparam ranksep 30
+partition "Client" {
+  (*) --> "Gửi lệnh ghi\n(join, nightAction, castVote...)" as A1
+}
+partition "Node cửa ngõ" {
+  A1 --> "Gateway kiểm token,\nCommandForwarder" as A2
+  A2 --> "Forward RPC tới GM" as A3
+}
+partition "GM" {
+  A3 --> "Dedup requestId,\nappend + fsync" as A4
+  A4 --> "AppendEntries tới 4 backup" as A5
+  A5 --> "Đa số ack → commit" as A6
+}
+partition "Node cửa ngõ " {
+  A6 --> "Nhận commitOffset mới\n(AppendEntries / heartbeat)" as B1
+  B1 --> "apply(state, entry)" as B2
+  B2 --> "EventPublisher lọc theo quyền" as B3
+  B3 --> "Socket.IO emit kèm offset" as B4
+}
+partition "Client " {
+  B4 --> "Bỏ sự kiện có offset đã nhận" as B5
+  B5 --> (*)
+}
+@enduml

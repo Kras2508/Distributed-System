@@ -1,0 +1,30 @@
+@startuml
+!include style.iuml
+autonumber
+actor "Sói" as W
+actor "Bảo vệ" as G
+actor "Tiên tri" as S
+participant "Node\ncửa ngõ" as GW
+participant "GM cũ\n(node 5)" as GM5
+participant "Node 4\n(GM mới)" as N4
+par gửi bất đồng bộ
+  W ->> GW : nightAction kill(An)
+else
+  G ->> GW : nightAction protect(An)
+else
+  S ->> GW : nightAction inspect(Bình)
+end
+GW -> GM5 : Forward × 3
+note over GM5 : mỗi action là một entry (50, 51, 52),\ncommit qua quorum. Thứ tự giữa chúng\nkhông quan trọng: hành động đêm giao hoán
+GM5 -> GM5 : PhaseController: đủ 3 vai còn sống\n→ propose PhaseClosed{all} (53), commit
+GM5 -> GM5 : NightResolver(entries < 53)\n→ propose NightResolved (54)
+destroy GM5
+note over GM5 : crash trước khi\nentry 54 tới đa số
+note over N4 : thắng bầu cử term 2 (7.4),\nappend NoOp (54, term 2) và commit
+N4 -> N4 : role GM + ready → PhaseController.recover():\ncó PhaseClosed 53, chưa có NightResolved đã commit
+N4 -> N4 : NightResolver(entries < 53)\n→ cùng kết quả: An sống
+N4 -> N4 : propose + commit NightResolved (term 2),\nrồi PhaseStarted{DAY, 1}
+N4 ->> GW : commitOffset mới
+GW ->> S : player:Tiên tri → Bình là Dân
+GW ->> W : game → "Đêm qua không ai chết"
+@enduml

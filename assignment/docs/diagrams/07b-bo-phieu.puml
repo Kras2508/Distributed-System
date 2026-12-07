@@ -1,0 +1,19 @@
+@startuml
+!include style.iuml
+autonumber
+actor Client as C
+participant "Node 2\n(cửa ngõ)" as N2
+participant "GM\n(node 5, term 1)" as GM
+participant "Backup\n1, 3, 4" as B
+C -> N2 : castVote {requestId, clientSeq, token, target}
+N2 -> N2 : kiểm token
+N2 -> GM : Forward(CastVote)
+GM -> GM : dedup requestId, clientSeq;\nappend offset 42, fsync
+GM -> B : AppendEntries {term 1, prev (1,41), [42], commit 41}
+GM -> N2 : AppendEntries {term 1, prev (1,41), [42], commit 41}
+B --> GM : AppendAck {42} (2 node)
+GM -> GM : 3/5 có offset 42 → commitOffset = 42, apply
+GM --> N2 : ForwardReply {requestId, offset 42, result ok}
+note over N2 : chờ lastApplied ≥ 42\n(heartbeat kế mang commit 42)
+N2 --> C : ack ok + sự kiện VoteCast (offset 42)
+@enduml
