@@ -33,6 +33,15 @@ export interface WireEvent {
 
 const NIGHT_KINDS = new Set(['kill', 'protect', 'inspect']);
 
+/** Ack reasons that say "not decided yet" (no GM in time, node not ready): the command must be resent, same requestId. */
+export const TRANSIENT_REASONS: ReadonlySet<string> = new Set(['TIMEOUT', 'NOT_LEADER', 'NOT_READY', 'NO_RESULT']);
+
+export class TransientAckError extends Error {
+  constructor(readonly reason: string) {
+    super(`transient ${reason}`);
+  }
+}
+
 export class ClientSession {
   readonly s: SavedSession;
 
@@ -72,11 +81,15 @@ export class ClientSession {
     return `unknown command ${verb}`;
   }
 
-  /** Sends the pending command (first time or resend); clears it only on an ack from a node. */
+  /**
+   * Sends the pending command (first time or resend). Clears it only on a final ack (ok, or a definite rejection);
+   * a transient failure keeps it and throws TransientAckError so the caller switches node and resends.
+   */
   async flush(t: Transport): Promise<Record<string, unknown> | null> {
     const p = this.s.pending;
     if (!p) return null;
     const ack = await t.request(p.event, p.payload);
+    if (!ack.ok && TRANSIENT_REASONS.has(ack.reason as string)) throw new TransientAckError(ack.reason as string);
     if (p.event === 'join' && ack.ok) {
       this.s.playerId = ack.playerId as string;
       this.s.token = ack.token as string;
@@ -86,7 +99,7 @@ export class ClientSession {
     return ack;
   }
 
-  /** After (re)connecting: Resume, return missed events not seen yet, then resend the pending command. */
+  /** After (re)connecting: Resume and return the missed events not seen yet. The caller then calls flush() to resend. */
   async resume(t: Transport): Promise<{ ok: boolean; missed: WireEvent[]; reason?: string }> {
     if (!this.joined) return { ok: true, missed: [] };
     const ack = await t.request('resume', { playerId: this.s.playerId, token: this.s.token, lastOffset: this.s.lastOffset });

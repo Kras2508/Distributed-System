@@ -61,8 +61,8 @@ async function send(): Promise<void> {
   try {
     const ack = await session.flush(transport);
     if (ack) console.log(ack.ok ? `${C.green}ok${C.reset} ${JSON.stringify(ack)}` : `${C.red}${ack.reason}${C.reset}`);
-  } catch {
-    info(`no ack from ${nodes[nodeIdx]}, switching node (pending kept)`);
+  } catch (err) {
+    info(`${(err as Error).message} from ${nodes[nodeIdx]}, switching node (pending kept)`);
     socket?.disconnect(); // the disconnect handler moves on to the next node
   }
 }
