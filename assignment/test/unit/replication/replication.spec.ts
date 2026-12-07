@@ -447,6 +447,16 @@ describe('LogMatcher and ReplicationService (UT-M4-02)', () => {
     }
     expect(nodeB.service.peerProgress().get(2)).toEqual({ nextOffset: 51, matchOffset: 50 });
 
+    // The next batch must start at nextOffset (51), not stop at offset MAX_BATCH_ENTRIES.
+    nodeB.sentCalls.length = 0;
+    await nodeB.service.replicateNow();
+    expect(nodeB.sentCalls).toHaveLength(2);
+    for (const call of nodeB.sentCalls) {
+      expect(call.args.prevOffset).toBe(50);
+      expect(call.args.entries.map((e) => e.offset)).toEqual(Array.from({ length: MAX_BATCH_ENTRIES }, (_, i) => 51 + i));
+    }
+    expect(nodeB.service.peerProgress().get(2)).toEqual({ nextOffset: 101, matchOffset: 100 });
+
     service.stop();
     nodeB.service.stop();
     expect(sentCalls.length).toBeGreaterThan(0);

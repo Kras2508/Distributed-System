@@ -193,7 +193,8 @@ export class ReplicationService {
     try {
       const next = this.nextOffset.get(peerId) ?? this.log.lastOffset() + 1;
       const prevOffset = Math.max(0, next - 1);
-      const entries = this.log.slice(next, MAX_BATCH_ENTRIES);
+      // LogStore.slice(from, to) is inclusive on both ends (docs/04).
+      const entries = this.log.slice(next, next + MAX_BATCH_ENTRIES - 1);
       const args: AppendEntriesArgs = {
         leaderId: this.config.self.id,
         prevTerm: this.log.termAt(prevOffset),
