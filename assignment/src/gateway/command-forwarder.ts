@@ -98,7 +98,7 @@ export class CommandForwarder {
    * the deadline (isolated, lagging) the client gets TIMEOUT and retries with the same requestId — never a false OK.
    */
   private async ackAfterApply(cmd: ProposedEntry, offset: number, deadline: number): Promise<ClientAck> {
-    const applied = await this.deps.applied.waitUntil(offset, Math.max(deadline - this.deps.clock.now(), this.retryMs), this.deps.clock);
+    const applied = await this.deps.applied.waitUntil(offset, Math.max(deadline - this.deps.clock.now(), 0), this.deps.clock);
     if (!applied) return { ok: false, offset, reason: 'TIMEOUT' };
     if (cmd.requestId === undefined) return { ok: true, offset };
     const result = this.deps.resultOf(cmd.requestId);

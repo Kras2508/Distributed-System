@@ -83,4 +83,16 @@ describe('UT-M4-04 snapshot codec and GameNode snapshot hook', () => {
     expect(b.lookupProcessed('p6-1')).toEqual({ offset: late.offset, ok: false, reason: 'GAME_STARTED' });
     expect(b.lookupProcessed('p1-2')).toEqual({ offset: expect.any(Number), ok: true });
   });
+
+  it('UT-M4-04 a snapshot with a wrong hash or a non-string state stops attach instead of starting empty', async () => {
+    const good = encodeState(createInitialGameState('g'));
+    const base = { lastIncludedOffset: 4, lastIncludedTerm: 1 };
+    const attach = (snap: SnapshotData) =>
+      new GameNode().attach({ actionLog: new FakeActionLog({ nodeId: 1 }), snapshots: new MemorySnapshots(snap), deadlines: DEADLINES, timers });
+    await expect(attach({ ...base, state: good.state, stateHash: 'f'.repeat(64) })).rejects.toThrow('snapshot hash mismatch at offset 4');
+    await expect(attach({ ...base, state: { phase: 'LOBBY' }, stateHash: good.stateHash })).rejects.toThrow('not canonical JSON');
+    const ok = new GameNode();
+    await ok.attach({ actionLog: new FakeActionLog({ nodeId: 1 }), snapshots: new MemorySnapshots({ ...base, ...good }), deadlines: DEADLINES, timers });
+    expect(ok.applied.lastApplied).toBe(4);
+  });
 });
