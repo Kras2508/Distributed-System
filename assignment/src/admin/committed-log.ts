@@ -6,10 +6,11 @@ import type { ActionLogPort, LogEntry, ProposedEntry } from '../shared/ports/act
 export class CommittedLog {
   private entries: LogEntry[] = [];
 
-  constructor(private readonly max = 10_000) {}
+  /** lamportNow stamps entries that arrive without a lamport, once, at commit time (stable across /log calls). */
+  constructor(private readonly lamportNow: () => number, private readonly max = 10_000) {}
 
   record(entry: LogEntry): void {
-    this.entries.push(entry);
+    this.entries.push(entry.lamport === undefined ? { ...entry, lamport: this.lamportNow() } : entry);
     if (this.entries.length > this.max) this.entries.splice(0, this.entries.length - this.max);
   }
 
@@ -38,8 +39,10 @@ export class KillAfterSwitch {
   wrap(log: ActionLogPort): ActionLogPort {
     return {
       propose: (entry: ProposedEntry) => {
+        const info = log.roleInfo();
         const result = log.propose(entry);
-        if (this.armed !== null && entry.type === this.armed && log.roleInfo().role === 'GM') this.exit(1);
+        // Only a ready GM really appends; a not-ready GM or a backup rejects, so it must not die for nothing.
+        if (this.armed !== null && entry.type === this.armed && info.role === 'GM' && info.ready) this.exit(1);
         return result;
       },
       onCommitted: (h) => log.onCommitted(h),

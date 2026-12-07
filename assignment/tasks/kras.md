@@ -55,9 +55,9 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 | ☑ | `KR-02a` GameState (kiểu, state ban đầu, clone) | 1.5 | — |
 | ☑ | `KR-02b` `hash.ts`: canonical JSON, sha256 | 1.5 | UT-M7-07 |
 | ☑ | `KR-02c` RoleAssigner: mulberry32, Fisher–Yates, số Sói theo người chơi | 1.5 | UT-M7-01 |
-| ☐ | `KR-02d` `apply` khung: dispatch theo EntryType, dedup requestId, `clientSeq` STALE | 2.5 | UT-M5-02 |
-| ☐ | `KR-02e` `apply` kiểm luật: đúng pha, pha chưa đóng, còn sống, đúng vai, target, Bảo vệ 2 đêm liền | 3 | UT-M7-06 |
-| ☐ | `KR-02f` Property test replay hai lần cùng hash (fast-check, 1 000 log) | 1.5 | UT-M7-07 |
+| ☑ | `KR-02d` `apply` khung: dispatch theo EntryType, dedup requestId, `clientSeq` STALE | 2.5 | UT-M5-02 |
+| ☑ | `KR-02e` `apply` kiểm luật: đúng pha, pha chưa đóng, còn sống, đúng vai, target, Bảo vệ 2 đêm liền | 3 | UT-M7-06 |
+| ☑ | `KR-02f` Property test replay hai lần cùng hash (fast-check, 1 000 log) | 1.5 | UT-M7-07 |
 
 ## KR-03 · NightResolver, VoteTallier, WinChecker — 4–5/12
 - **File:** `src/game/night-resolver.ts`, `src/game/vote-tallier.ts`, `src/game/win-checker.ts`
@@ -70,9 +70,9 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
-| ☐ | `KR-03a` NightResolver (kill/protect, nhiều Sói, giao hoán) | 2 | UT-M7-02, UT-M7-03 |
-| ☐ | `KR-03b` VoteTallier (đa số, hoà → null, phiếu ghi đè) | 1.5 | UT-M7-04 |
-| ☐ | `KR-03c` WinChecker | 1 | UT-M7-05 |
+| ☑ | `KR-03a` NightResolver (kill/protect, nhiều Sói, giao hoán) | 2 | UT-M7-02, UT-M7-03 |
+| ☑ | `KR-03b` VoteTallier (đa số, hoà → null, phiếu ghi đè) | 1.5 | UT-M7-04 |
+| ☑ | `KR-03c` WinChecker | 1 | UT-M7-05 |
 
 ## KR-04 · FakeActionLog + Gateway + Client CLI trên 1 node — 5/12
 - **File:** `src/replication/fake-action-log.ts` (file của bạn dù nằm trong replication/), `src/gateway/game.gateway.ts`,
@@ -93,10 +93,10 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
 | ☑ | `KR-04a` FakeActionLog (**làm đầu tiên**, cùng ngữ nghĩa bản thật) | 1.5 | UT-M8-04 |
-| ☐ | `KR-04b` EventPublisher: emit kèm offset, history, quyền xem theo player | 2 | UT-M8-01 |
-| ☐ | `KR-04c` GameGateway (NestJS `/game`, room `game`, `player:<id>`, `wolves`) | 2.5 | UT-M8-01 |
-| ☐ | `KR-04d` `createApp` (bootstrap/app.ts) + client CLI | 2.5 | — |
-| ☐ | `KR-04e` CT-07 ván 6 người trên FakeActionLog | 1.5 | CT-07 |
+| ☑ | `KR-04b` EventPublisher: emit kèm offset, history, quyền xem theo player | 2 | UT-M8-01 |
+| ☑ | `KR-04c` GameGateway (NestJS `/game`, room `game`, `player:<id>`, `wolves`) | 2.5 | UT-M8-01 |
+| ☑ | `KR-04d` `createApp` (bootstrap/app.ts) + client CLI | 2.5 | — |
+| ☑ | `KR-04e` CT-07 ván 6 người trên FakeActionLog | 1.5 | CT-07 |
 
 ## KR-05 · CommandForwarder + publish trên cụm — 6/12 · ghép với Qbao
 - **File:** `src/gateway/command-forwarder.ts`
@@ -113,10 +113,10 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
-| ☐ | `KR-05a` CommandForwarder: GM ready → propose, backup → forward | 2 | UT-M8-02 |
-| ☐ | `KR-05b` Retry: NOT_LEADER/NOT_READY/timeout → WhoIsGM, 200 ms, tối đa 5 s | 2 | UT-M8-02 |
-| ☐ | `KR-05c` `waitApplied(offset)` rồi mới ack; ClusterStatus `waiting` | 1.5 | UT-M8-02 |
-| ☐ | `KR-05d` `lookupProcessed` cho ForwardHandler | 1 | UT-M8-02 |
+| ☑ | `KR-05a` CommandForwarder: GM ready → propose, backup → forward | 2 | UT-M8-02 |
+| ☑ | `KR-05b` Retry: NOT_LEADER/NOT_READY/timeout → WhoIsGM, 200 ms, tối đa 5 s | 2 | UT-M8-02 |
+| ☑ | `KR-05c` `waitApplied(offset)` rồi mới ack; ClusterStatus `waiting` | 1.5 | UT-M8-02 |
+| ☑ | `KR-05d` `lookupProcessed` cho ForwardHandler | 1 | UT-M8-02 |
 | ☐ | `KR-05e` CT-08 trên ClusterHarness của Qbao | 2 | CT-08 |
 
 ## KR-06 · requestId + clientSeq + token + Resume — 7/12
@@ -129,9 +129,9 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
-| ☐ | `KR-06a` TokenService: sinh token, chỉ lưu sha256, kiểm token | 1.5 | UT-M8-03 |
-| ☐ | `KR-06b` Resume: trả bù sự kiện `offset > lastOffset` được phép xem | 2 | UT-M8-03 |
-| ☐ | `KR-06c` Client: `pendingUnacked`, đổi node, gửi lại cùng requestId | 1.5 | — |
+| ☑ | `KR-06a` TokenService: sinh token, chỉ lưu sha256, kiểm token | 1.5 | UT-M8-03 |
+| ☑ | `KR-06b` Resume: trả bù sự kiện `offset > lastOffset` được phép xem | 2 | UT-M8-03 |
+| ☑ | `KR-06c` Client: `pendingUnacked`, đổi node, gửi lại cùng requestId | 1.5 | — |
 | ☐ | `KR-06d` CT-10 retry qua 2 GM | 1.5 | CT-10 |
 
 ## KR-07 · PhaseController: barrier + phục hồi sau failover — 8/12 ⭐
@@ -151,11 +151,11 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
-| ☐ | `KR-07a` PhaseController: đủ hành động → `PhaseClosed{all}`, chỉ khi GM ready | 2 | UT-M6-01 |
-| ☐ | `KR-07b` Deadline timer cục bộ → `PhaseClosed{timeout}` | 1 | UT-M6-01 |
-| ☐ | `KR-07c` Sau PhaseClosed: tính `NightResolved`/`VoteTallied` → `PhaseStarted`/`GameEnded` | 2 | UT-M6-01 |
-| ☐ | `KR-07d` `onBecameLeader`: phục hồi 3 trạng thái dở | 3 | UT-M6-02 |
-| ☐ | `KR-07e` Hook snapshot, `killAfter(entryType)` | 1 | UT-M6-02 |
+| ☑ | `KR-07a` PhaseController: đủ hành động → `PhaseClosed{all}`, chỉ khi GM ready | 2 | UT-M6-01 |
+| ☑ | `KR-07b` Deadline timer cục bộ → `PhaseClosed{timeout}` | 1 | UT-M6-01 |
+| ☑ | `KR-07c` Sau PhaseClosed: tính `NightResolved`/`VoteTallied` → `PhaseStarted`/`GameEnded` | 2 | UT-M6-01 |
+| ☑ | `KR-07d` `onBecameLeader`: phục hồi 3 trạng thái dở | 3 | UT-M6-02 |
+| ☑ | `KR-07e` Hook snapshot, `killAfter(entryType)` | 1 | UT-M6-02 |
 | ☐ | `KR-07f` CT-09 (50 seed) | 2 | CT-09 |
 
 ## KR-08 · HTTP admin + Admin CLI + Docker Compose — 9/12
@@ -170,8 +170,8 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
-| ☐ | `KR-08a` AdminController (endpoint docs/08 §8.3) | 2 | UT-M9-01 |
-| ☐ | `KR-08b` `scripts/admin/index.ts` + `faults.ts` (partition, delay, drop, kill) | 1.5 | — |
+| ☑ | `KR-08a` AdminController (endpoint docs/08 §8.3) | 2 | UT-M9-01 |
+| ☑ | `KR-08b` `scripts/admin/index.ts` + `faults.ts` (partition, delay, drop, kill) | 1.5 | — |
 | ☐ | `KR-08c` Dockerfile + docker-compose 5 node | 2 | — |
 
 ## KR-09 · Bot + đo số liệu — 10/12

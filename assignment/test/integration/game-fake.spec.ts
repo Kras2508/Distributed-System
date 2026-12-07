@@ -16,7 +16,7 @@ function fakeCore(log: FakeActionLog, saved: SnapshotData[]): Core {
     faults: {} as Core['faults'],
     forward: { forward: async () => ({ ok: false, reason: 'NOT_LEADER' }), whoIsGM: async () => null },
     peers: [],
-    status: () => ({}) as ReturnType<Core['status']>,
+    status: () => ({ lamport: 5 }) as ReturnType<Core['status']>,
     stop: async () => undefined,
   };
 }
@@ -100,6 +100,7 @@ describe('CT-07 full game on FakeActionLog', () => {
     expect(exit).toHaveBeenCalledWith(1);
     expect(a.admin!.log(0).map((e) => e.type)).toEqual(log.entries().map((e) => e.type));
     expect(a.admin!.log(0).at(-1)!.type).toBe('PhaseStarted');
+    expect(a.admin!.log(0).every((e) => e.lamport === 5)).toBe(true);
     await a.stop();
   });
 });

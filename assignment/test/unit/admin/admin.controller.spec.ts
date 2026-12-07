@@ -62,6 +62,7 @@ describe('UT-M9-01 AdminController (docs/08 §8.3)', () => {
     expect(() => ctl.partition({ reachable: [1, 'x'] })).toThrow('reachable');
     expect(() => ctl.partition({})).toThrow('reachable');
     expect(() => ctl.killAfter({ entryType: 'rm -rf' })).toThrow('entryType');
+    expect(() => ctl.killAfter({ entryType: 'NightResolvd' })).toThrow('entryType must be one of');
     expect(() => ctl.log('-1')).toThrow('from');
     expect(faults.calls).toEqual([]);
     expect(d.killAfter).not.toHaveBeenCalled();
@@ -79,12 +80,12 @@ describe('UT-M9-01 AdminController (docs/08 §8.3)', () => {
     expect(d.killAfter.mock.calls).toEqual([['NightResolved'], [null]]);
   });
 
-  it('UT-M9-01 status is the core status; log lines carry nodeId and lamport (status lamport when the entry has none)', () => {
+  it('UT-M9-01 status is the core status; log lines carry nodeId and the lamport recorded with the entry', () => {
     const { ctl } = deps();
     expect(ctl.status()).toBe(STATUS);
     expect(ctl.log().entries).toEqual([
       { nodeId: 2, lamport: 5, offset: 1, term: 3, type: 'NoOp', payload: {} },
-      { nodeId: 2, lamport: 77, offset: 2, term: 3, type: 'NoOp', requestId: 'r', clientId: 'c', payload: {} },
+      { nodeId: 2, lamport: 0, offset: 2, term: 3, type: 'NoOp', requestId: 'r', clientId: 'c', payload: {} },
     ]);
     expect(ctl.log('2').entries.map((e) => e.offset)).toEqual([2]);
   });
@@ -113,10 +114,14 @@ describe('UT-M9-01 AdminController (docs/08 §8.3)', () => {
 
 describe('UT-M9-01 CommittedLog and KillAfterSwitch', () => {
   it('UT-M9-01 CommittedLog keeps the newest entries in order and filters by offset', () => {
-    const log = new CommittedLog(3);
+    let now = 40;
+    const log = new CommittedLog(() => now, 3);
     for (let i = 1; i <= 5; i += 1) log.record(entry(i));
     expect(log.from(0).map((e) => e.offset)).toEqual([3, 4, 5]);
     expect(log.from(5).map((e) => e.offset)).toEqual([5]);
+    log.record(entry(6, { lamport: 9 }));
+    now = 99;
+    expect(log.from(5).map((e) => e.lamport)).toEqual([40, 9]);
   });
 
   it('UT-M9-01 kill-after exits right after the GM proposes the armed type, never on a backup or another type', async () => {
@@ -145,5 +150,19 @@ describe('UT-M9-01 CommittedLog and KillAfterSwitch', () => {
     const backup = backupSwitch.wrap(new FakeActionLog({ nodeId: 2, initialRole: { role: 'BACKUP', term: 1, leaderId: 1 } }));
     await expect(backup.propose({ type: 'NightResolved', payload: { round: 1, killed: null } } as never)).rejects.toThrow();
     expect(backupExit).not.toHaveBeenCalled();
+
+    const notReadyExit = jest.fn();
+    const notReady = new KillAfterSwitch(notReadyExit);
+    notReady.arm('NightResolved');
+    const port = notReady.wrap({
+      ...gm,
+      propose: () => Promise.reject(new Error('NOT_READY')),
+      onCommitted: () => undefined,
+      onRoleChanged: () => undefined,
+      lastApplied: () => 0,
+      roleInfo: () => ({ role: 'GM', term: 2, leaderId: 1, ready: false }),
+    });
+    await expect(port.propose({ type: 'NightResolved', payload: { round: 1, killed: null } } as never)).rejects.toThrow('NOT_READY');
+    expect(notReadyExit).not.toHaveBeenCalled();
   });
 });

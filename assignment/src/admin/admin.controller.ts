@@ -5,6 +5,7 @@
 import { BadRequestException, Body, Controller, Get, HttpCode, Inject, Post, Query } from '@nestjs/common';
 import type { LogEntry } from '../shared/ports/action-log.port';
 import type { FaultInjectorPort } from '../shared/ports/fault-injector.port';
+import { ENTRY_TYPES } from '../shared/types/entries';
 import type { NodeStatus } from '../shared/types/status';
 
 export const ADMIN_DEPS = Symbol('ADMIN_DEPS');
@@ -53,10 +54,10 @@ export class AdminController {
   log(@Query('from') from?: string): { entries: AdminLogLine[] } {
     const start = from === undefined || from === '' ? 0 : Number(from);
     need(Number.isInteger(start) && start >= 0, 0, 'from must be a non-negative integer');
-    const { nodeId, lamport } = this.deps.status();
+    const { nodeId } = this.deps.status();
     const entries = this.deps.log(start).map((e) => ({
       nodeId,
-      lamport: e.lamport ?? lamport,
+      lamport: e.lamport ?? 0,
       offset: e.offset,
       term: e.term,
       type: e.type,
@@ -78,7 +79,7 @@ export class AdminController {
   @HttpCode(200)
   killAfter(@Body() body: { entryType?: unknown }): { ok: true; entryType: string } {
     const t = body?.entryType;
-    this.deps.killAfter(need(typeof t === 'string' && /^[A-Z][A-Za-z]+$/.test(t), t as string, 'entryType must be an entry type name'));
+    this.deps.killAfter(need(typeof t === 'string' && (ENTRY_TYPES as readonly string[]).includes(t), t as string, `entryType must be one of ${ENTRY_TYPES.join(', ')}`));
     return { ok: true, entryType: t as string };
   }
 
