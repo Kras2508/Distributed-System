@@ -52,9 +52,9 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
-| ☐ | `KR-02a` GameState (kiểu, state ban đầu, clone) | 1.5 | — |
-| ☐ | `KR-02b` `hash.ts`: canonical JSON, sha256 | 1.5 | UT-M7-07 |
-| ☐ | `KR-02c` RoleAssigner: mulberry32, Fisher–Yates, số Sói theo người chơi | 1.5 | UT-M7-01 |
+| ☑ | `KR-02a` GameState (kiểu, state ban đầu, clone) | 1.5 | — |
+| ☑ | `KR-02b` `hash.ts`: canonical JSON, sha256 | 1.5 | UT-M7-07 |
+| ☑ | `KR-02c` RoleAssigner: mulberry32, Fisher–Yates, số Sói theo người chơi | 1.5 | UT-M7-01 |
 | ☐ | `KR-02d` `apply` khung: dispatch theo EntryType, dedup requestId, `clientSeq` STALE | 2.5 | UT-M5-02 |
 | ☐ | `KR-02e` `apply` kiểm luật: đúng pha, pha chưa đóng, còn sống, đúng vai, target, Bảo vệ 2 đêm liền | 3 | UT-M7-06 |
 | ☐ | `KR-02f` Property test replay hai lần cùng hash (fast-check, 1 000 log) | 1.5 | UT-M7-07 |
