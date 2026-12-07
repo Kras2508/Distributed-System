@@ -1,7 +1,7 @@
 /**
  * Composition root của game + gateway + admin — owner: Kras (KR-04, KR-05, KR-08).
  * Nhận Core từ startCore() rồi dựng GameNode (apply + PhaseController), CommandForwarder, GameService,
- * và (khi listen) server Socket.IO /game trên wsPort.
+ * và (khi listen) server Socket.IO /game trên wsPort và HTTP admin trên adminPort.
  */
 import 'reflect-metadata';
 import { randomInt, randomUUID } from 'node:crypto';
@@ -10,6 +10,8 @@ import { NestFactory } from '@nestjs/core';
 import { IoAdapter } from '@nestjs/platform-socket.io';
 import type { Logger } from 'pino';
 import type { Core } from './core';
+import { ADMIN_DEPS, AdminController, type AdminDeps } from '../admin/admin.controller';
+import { CommittedLog, KillAfterSwitch } from '../admin/committed-log';
 import { LamportClock } from '../clock/lamport';
 import { createNodeLogger } from '../clock/logger';
 import { ClusterConfig } from '../cluster/cluster-config';
@@ -36,7 +38,7 @@ export interface App {
 }
 
 export interface AppOptions {
-  /** Open the Socket.IO port from the cluster config (production). Tests and the cluster harness leave it off. */
+  /** Open the Socket.IO and admin ports from the cluster config. Default true (main.ts); tests and the harness pass false. */
   listen?: boolean;
   configPath?: string;
   deadlines?: { NIGHT: number; DAY: number };
@@ -45,8 +47,10 @@ export interface AppOptions {
   newSeed?: () => number;
   newId?: () => string;
   logger?: Logger;
-  /** Called after the GM hands an entry of this type to the log (admin kill-after, KR-08). */
+  /** Called after the GM hands an entry of this type to the log. */
   onProposed?: (type: EntryType) => void;
+  /** process.exit by default; admin /fault/kill and kill-after use it. */
+  exit?: (code: number) => void;
 }
 
 /** App plus handles used by integration tests (CT-07..10) and the admin controller. */
@@ -54,6 +58,8 @@ export interface WolfApp extends App {
   readonly node: GameNode;
   /** Available after attach(). */
   service: GameService | null;
+  /** Available after attach(); the same object the HTTP admin uses. */
+  admin: AdminDeps | null;
 }
 
 const realTimers: PhaseTimers = { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h as NodeJS.Timeout) };
@@ -62,24 +68,43 @@ const realClock: Clock = { now: () => Date.now(), sleep: (ms) => new Promise((r)
 @Module({})
 class GameModule {}
 
+@Module({})
+class AdminModule {}
+
 export function createApp(nodeId: number, opts: AppOptions = {}): WolfApp {
   const node = new GameNode();
   let nest: INestApplication | null = null;
   let watch: ClusterWatch | null = null;
+  let adminHttp: INestApplication | null = null;
+  const exit = opts.exit ?? ((code: number) => process.exit(code));
+  const killSwitch = new KillAfterSwitch(exit);
+  const committed = new CommittedLog();
 
   const app: WolfApp = {
     node,
     service: null,
+    admin: null,
     hooks: { lookupProcessed: node.lookupProcessed, stateHash: node.stateHash },
 
     async attach(core: Core): Promise<void> {
-      const config = opts.listen || opts.configPath
+      const listen = opts.listen ?? true;
+      const config = listen || opts.configPath
         ? await ClusterConfig.fromFile(opts.configPath ?? process.env.CLUSTER_CONFIG ?? 'config/cluster.json', nodeId)
         : null;
-      const logger = opts.logger ?? createNodeLogger({ nodeId, clock: new LamportClock(), getTerm: () => core.actionLog.roleInfo().term, level: opts.listen ? 'info' : 'silent' });
+      const logger = opts.logger ?? createNodeLogger({ nodeId, clock: new LamportClock(), getTerm: () => core.actionLog.roleInfo().term, level: listen ? 'info' : 'silent' });
       const onError = (err: unknown) => logger.warn({ err }, 'game: proposal or snapshot failed');
+      const actionLog = killSwitch.wrap(core.actionLog);
+      actionLog.onCommitted((e) => committed.record(e));
+      app.admin = {
+        status: () => core.status(),
+        faults: core.faults,
+        log: (from) => committed.from(from),
+        killAfter: (t) => killSwitch.arm(t),
+        exit,
+        setTimeout: (fn, ms) => setTimeout(fn, ms),
+      };
       await node.attach({
-        actionLog: core.actionLog,
+        actionLog,
         snapshots: core.snapshots,
         deadlines: opts.deadlines ?? config?.phaseDeadlineMs ?? { NIGHT: 30000, DAY: 60000 },
         timers: opts.timers ?? realTimers,
@@ -88,7 +113,7 @@ export function createApp(nodeId: number, opts: AppOptions = {}): WolfApp {
       });
       const forwarder = new CommandForwarder({
         selfId: nodeId,
-        actionLog: core.actionLog,
+        actionLog,
         forward: core.forward,
         peers: core.peers,
         applied: node.applied,
@@ -104,7 +129,7 @@ export function createApp(nodeId: number, opts: AppOptions = {}): WolfApp {
         newId: opts.newId ?? (() => randomUUID()),
         newSeed: opts.newSeed ?? (() => randomInt(0, 2 ** 31 - 1)),
       });
-      if (!config || !opts.listen) return;
+      if (!config || !listen) return;
 
       const module: DynamicModule = { module: GameModule, providers: [{ provide: GameService, useValue: app.service }, GameGateway] };
       nest = await NestFactory.create(module, { logger: false });
@@ -114,13 +139,18 @@ export function createApp(nodeId: number, opts: AppOptions = {}): WolfApp {
       node.publisher.onEvent((e) => gateway.broadcast(e));
       watch = new ClusterWatch((s) => gateway.clusterStatus(s), realTimers);
       watch.attach(core.actionLog);
-      logger.info({ wsPort: config.self.wsPort }, 'game gateway listening');
+
+      const adminModule: DynamicModule = { module: AdminModule, controllers: [AdminController], providers: [{ provide: ADMIN_DEPS, useValue: app.admin }] };
+      adminHttp = await NestFactory.create(adminModule, { logger: false });
+      await adminHttp.listen(config.self.adminPort, '0.0.0.0');
+      logger.info({ wsPort: config.self.wsPort, adminPort: config.self.adminPort }, 'game gateway and admin listening');
     },
 
     async stop(): Promise<void> {
       node.stop();
       watch?.stop();
       await nest?.close();
+      await adminHttp?.close();
     },
   };
   return app;

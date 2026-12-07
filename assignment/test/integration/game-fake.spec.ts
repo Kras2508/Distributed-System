@@ -27,7 +27,7 @@ async function app(): Promise<{ app: WolfApp; log: FakeActionLog; saved: Snapsho
   let id = 0;
   const log = new FakeActionLog({ nodeId: 1 });
   const saved: SnapshotData[] = [];
-  const a = createApp(1, { timers, newSeed: () => 42, newId: () => `u${++id}` });
+  const a = createApp(1, { listen: false, timers, newSeed: () => 42, newId: () => `u${++id}` });
   await a.attach(fakeCore(log, saved));
   return { app: a, log, saved };
 }
@@ -82,6 +82,24 @@ describe('CT-07 full game on FakeActionLog', () => {
     expect(seerEvents.find((e) => e.name === 'SeerResult')!.data).toEqual({ targetId: wolf.playerId, isWolf: true });
     const villagerEvents = a.node.publisher.replayFrom(a.node.state, v2.playerId, 0);
     expect(villagerEvents.some((e) => e.name === 'SeerResult' || e.topic === 'wolves')).toBe(false);
+    await a.stop();
+  });
+
+  it('CT-07 admin wiring: /log sees committed entries and kill-after fires when the GM proposes the armed type', async () => {
+    const exit = jest.fn();
+    const log = new FakeActionLog({ nodeId: 1 });
+    const a = createApp(1, { listen: false, timers, exit, newSeed: () => 7 });
+    await a.attach(fakeCore(log, []));
+    a.admin!.killAfter('PhaseStarted');
+    const svc = a.service!;
+    const acks = [];
+    for (let i = 0; i < 5; i += 1) acks.push(await svc.join({ name: `N${i}`, requestId: `t${i}`, clientSeq: 1 }));
+    expect(exit).not.toHaveBeenCalled();
+    const host = acks[0] as { playerId: string; token: string };
+    await svc.start({ ...host, requestId: 'h2', clientSeq: 2 });
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(a.admin!.log(0).map((e) => e.type)).toEqual(log.entries().map((e) => e.type));
+    expect(a.admin!.log(0).at(-1)!.type).toBe('PhaseStarted');
     await a.stop();
   });
 });

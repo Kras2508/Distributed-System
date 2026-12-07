@@ -67,6 +67,18 @@ describe('UT-M8-03 client session: pendingUnacked and resend with the same reque
     expect(s.s.clientSeq).toBe(1);
   });
 
+  it('UT-M8-03 client: a transient ack (TIMEOUT, NOT_READY, ...) keeps the command pending; a definite rejection clears it', async () => {
+    const store = memStore({ name: 'an', playerId: 'p', token: 't', lastOffset: 0, clientSeq: 1 });
+    const s = new ClientSession('an', store, ids());
+    s.command('vote bob', () => 'p2');
+    for (const reason of ['TIMEOUT', 'NOT_LEADER', 'NOT_READY', 'NO_RESULT']) {
+      await expect(s.flush({ request: async () => ({ ok: false, reason }) })).rejects.toThrow(`transient ${reason}`);
+      expect(store.saved!.pending).toEqual(expect.objectContaining({ event: 'castVote', payload: expect.objectContaining({ requestId: 'r1' }) }));
+    }
+    expect(await s.flush({ request: async () => ({ ok: false, reason: 'BAD_TARGET' }) })).toEqual({ ok: false, reason: 'BAD_TARGET' });
+    expect(store.saved!.pending).toBeUndefined();
+  });
+
   it('UT-M8-03 client: a refused resume reports the reason and returns no events', async () => {
     const s = new ClientSession('x', memStore({ name: 'x', playerId: 'p', token: 't', lastOffset: 0, clientSeq: 1 }), ids());
     expect(await s.resume({ request: async () => ({ ok: false, reason: 'BAD_TOKEN' }) })).toEqual({ ok: false, missed: [], reason: 'BAD_TOKEN' });

@@ -31,3 +31,14 @@ Khi đã sửa docs theo mục nào, đánh dấu ☑ ở mục đó.
 | ☐ | Room `game` | Socket vào room `game` **trước** khi gửi join | Để người join cũng nhận `PlayerJoined` của chính mình; room `game` là công khai | Ghi vào docs/08 §8.2 |
 | ☐ | Resume sau khi node khởi động lại từ snapshot | History sự kiện của node chỉ có các sự kiện **sau** snapshot | Snapshot lưu state, không lưu sự kiện; client vẫn xem được trạng thái bằng lệnh `state` | Ghi vào docs/08 |
 | ☐ | docs/10 không có ID test riêng cho client CLI | Test `scripts/client-session.ts` nằm ở `test/unit/gateway/client-session.spec.ts` với ID `UT-M8-03` | AT-L-05 chỉ cho test/unit/<tầng>; phần pending/resend thuộc Resume (UT-M8-03) | Thêm dòng vào docs/10 nếu muốn tách riêng ID |
+
+## Admin / Docker (KR-08)
+
+| ☐ | Docs | Code | Lý do | Sửa docs |
+|---|---|---|---|---|
+| ☐ | docs/08 §8.3 `kill-after`: chết sau khi GM append, **trước khi tới đa số** | `KillAfterSwitch` bọc `actionLog.propose`: gọi propose thật (GM append local), rồi `exit(1)` ngay trong cùng tick nếu loại entry khớp và node đang là GM | Tầng admin/app không thấy được bước replication bên trong core; exit ngay sau append là cách gần nhất mà không cần sửa core. Nếu RPC AppendEntries đã kịp gửi đi thì entry vẫn có thể tới đa số, và phục hồi vẫn đúng | Ghi "gần đúng" ở docs/08, hoặc thêm hook vào core sau |
+| ☐ | `heal` xoá mọi quy tắc lỗi | `heal` xoá luôn công tắc `kill-after` đang bật | "Xoá mọi quy tắc" nên tính cả kill-after | Ghi vào bảng §8.3 |
+| ☐ | `GET /log?from` | Trả `{entries:[{nodeId, lamport, offset, term, type, requestId?, clientId?, payload}]}`, chỉ gồm các entry **đã commit** mà node thấy từ lúc khởi động (giữ tối đa 10 000 entry). Entry không có `lamport` thì lấy lamport hiện tại của node | Đúng định dạng `LogMerger` của Qbao đang đọc | Ghi định dạng vào §8.3 |
+| ☐ | (chưa có) | Body sai → HTTP 400 (`pct` 0..100, `ms` 0..60000, `seconds` (0, 3600], `reachable` là mảng id, `entryType` là tên kiểu entry) | Tránh tiêm lỗi vô nghĩa | Thêm vào §8.3 |
+| ☐ | Admin CLI | Thêm đích `gm` (`kill gm`, `kill-after gm NightResolved`, …): CLI hỏi `/status` mọi node và chọn node có role GM với term cao nhất. Partition: node không nằm trong nhóm nào bị cô lập | Demo kill GM không cần biết trước GM là node nào | Ghi vào docs/09 (demo) |
+| ☐ | `createApp(nodeId)` | `listen` mặc định **true** (main.ts gọi `createApp(nodeId)` không truyền gì); test và harness phải truyền `{listen:false}` | main.ts là file cố định, không ai sửa | Ghi vào docs/03 hoặc CONTRIBUTING |
