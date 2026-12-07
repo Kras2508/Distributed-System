@@ -38,6 +38,4 @@ M4 Submission & 12 Dec & Report, slides, backup video \\
 \label{tab:milestones}
 \end{table}
 
-\fig[0.55]{diagrams-28}{Gantt chart, 2--12 December 2026}
-
 \paragraph{Cut order if late.} (1) 2PC with Stats and vector clocks; (2) snapshots, since replay from offset 0 is still correct; (3) Docker, running five local processes instead; (4) resume on another node. \textbf{Never cut:} term-based voting with fsynced \code{votedFor}, log matching with truncation, commit by term with NoOp, requestId deduplication in the log, and the single \code{NightResolved} entry.

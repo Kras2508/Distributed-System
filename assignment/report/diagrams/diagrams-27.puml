@@ -1,0 +1,42 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+skinparam ranksep 55
+skinparam nodesep 140
+skinparam state {
+  RoundCorner 25
+}
+state "Receive Forward(cmd)" as A
+state d1 <<choice>>
+state d2 <<choice>>
+state d3 <<choice>>
+state d4 <<choice>>
+state "Return NOT_LEADER + leaderId" as NL
+state "Return offset + old result" as C1
+state "Attach to the waiting promise" as D1
+state "Append entry in current term, fsync" as E
+state "AppendEntries to 4 backups in parallel" as F
+F : resend until a majority\nor the GM role is lost
+state "commitOffset = k, apply up to k" as I
+state "ForwardReply {offset k, ok, reason?}" as R
+state e1 <<end>>
+state e2 <<end>>
+state e3 <<end>>
+state e4 <<end>>
+[*] --> A
+A --> d1
+d1 -left-> NL : [not a\nready GM]
+d1 --> d2 : [ready GM]
+d2 -right-> C1 : [requestId committed]
+d2 --> d3 : [new requestId]
+d3 -right-> D1 : [waiting for commit]
+d3 --> E : [unseen]
+E --> F
+F --> d4
+d4 --> I : [≥ 3 nodes hold offset k]
+d4 -left-> NL : [GM role lost]
+I --> R
+NL --> e1
+C1 --> e2
+D1 --> e3
+R --> e4
+@enduml

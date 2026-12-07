@@ -1,0 +1,45 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+skinparam ranksep 50
+skinparam nodesep 30
+package "Layer 5: Interface" {
+  component "GameGateway\nSocket.IO /game (M8)" as gw
+  component "AdminController\nHTTP admin (M9)" as admin
+}
+package "Layer 4: Application / Game" {
+  component "GameService, TokenService\nCommandForwarder (M8)" as app
+  component "GameNode\nEventPublisher (M8)" as gn
+  component "PhaseController\n(M6, GM only)" as pc
+  component "apply(), NightResolver,\nVoteTallier, WinChecker\n(M7, pure)" as sm
+}
+package "Layer 3: Replication" {
+  component "<<interface>>\nActionLogPort" as port
+  component "RaftActionLog\nReplicationService (M4)" as rep
+  component "LogStore\nSnapshotStore" as store
+}
+package "Layer 2: Cluster" {
+  component "ConsensusModule\n(M3)" as cons
+  component "ElectionTimer\n(M2)" as timer
+  component "MetaStore\nLamportClock (M5)" as meta
+}
+package "Layer 1: Transport" {
+  component "RpcServer / RpcClient\nstub + skeleton (M1)" as rpc
+  component "TcpTransport /\nInMemoryTransport" as tcp
+  component "FaultInjector" as fi
+}
+gw -right[hidden]- admin
+app -right[hidden]- gn
+gn -right[hidden]- pc
+pc -right[hidden]- sm
+port -right[hidden]- rep
+rep -right[hidden]- store
+cons -right[hidden]- timer
+timer -right[hidden]- meta
+rpc -right[hidden]- tcp
+tcp -right[hidden]- fi
+gw -down-> app
+app -down-> port
+port -down[hidden]- cons
+rep -down-> cons
+cons -down-> rpc
+@enduml

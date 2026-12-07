@@ -1,0 +1,26 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+skinparam ranksep 30
+partition "Client" {
+  (*) --> "Send a write command\n(join, nightAction, castVote...)" as A1
+}
+partition "Entry node" {
+  A1 --> "Gateway checks the token,\nCommandForwarder" as A2
+  A2 --> "Forward RPC to the GM" as A3
+}
+partition "GM" {
+  A3 --> "Dedup requestId,\nappend + fsync" as A4
+  A4 --> "AppendEntries to 4 backups" as A5
+  A5 --> "Majority acks → commit" as A6
+}
+partition "Entry node " {
+  A6 --> "Learn the new commitOffset\n(AppendEntries / heartbeat)" as B1
+  B1 --> "apply(state, entry)" as B2
+  B2 --> "EventPublisher filters by visibility" as B3
+  B3 --> "Socket.IO emit with offset" as B4
+}
+partition "Client " {
+  B4 --> "Drop events with an offset already seen" as B5
+  B5 --> (*)
+}
+@enduml

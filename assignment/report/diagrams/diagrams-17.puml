@@ -1,0 +1,32 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+autonumber
+actor "Client (An)" as C
+participant "Node 2\n(entry node)" as N2
+participant "GM\n(node 5)" as GM
+participant "Backups\n1, 3, 4" as B
+C -> N2 : join {name "An", requestId, clientSeq 1}
+N2 -> N2 : create playerId p1, token (128 bit), tokenHash
+N2 -> GM : Forward(PlayerJoined{p1, "An", tokenHash})
+GM -> GM : append offset 3
+par replicate
+  GM -> B : AppendEntries [3]
+else
+  GM -> N2 : AppendEntries [3]
+end
+B --> GM : AppendAck {3}
+GM -> GM : majority → commit 3, apply
+GM --> N2 : ForwardReply {offset 3}
+N2 -> N2 : wait until lastApplied ≥ 3
+N2 --> C : joined {playerId p1, token, offset 3}
+note over C, B : 4 more players join the same way (offsets 4..8)
+C -> N2 : start {requestId, clientSeq 2, token}
+N2 -> N2 : check token, draw seed
+N2 -> GM : Forward(GameStarted{seed, requestedBy p1})
+GM -> B : AppendEntries [9], commit
+note over N2, B : every node applies GameStarted:\nRoleAssigner(sortedIds, seed) → same roles, phase stays LOBBY
+GM -> GM : PhaseController sees GameStarted committed\n→ propose PhaseStarted{NIGHT, 1} (offset 10)
+GM -> B : AppendEntries [10], commit
+N2 --> C : player:p1 → {role: SEER}
+N2 --> C : game → {PhaseStarted NIGHT 1, offset 10}
+@enduml

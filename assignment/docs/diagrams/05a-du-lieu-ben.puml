@@ -1,7 +1,7 @@
 @startuml
 !include style.iuml
 skinparam ranksep 60
-skinparam nodesep 50
+skinparam nodesep 110
 class CLUSTER_MEMBER <<cấu hình>> {
   +nodeId: int {PK}
   +host: string
@@ -32,7 +32,7 @@ class SNAPSHOT <<snapshot.json>> {
   +state: string {canonical JSON của GameState}
   {field} +stateHash: string {sha256(state)}
 }
-CLUSTER_MEMBER "1" -- "1" NODE_META : có
-CLUSTER_MEMBER "1" -- "0..*" LOG_ENTRY : giữ bản sao
-CLUSTER_MEMBER "1" -- "0..1" SNAPSHOT : giữ
+CLUSTER_MEMBER "1" -left- "1" NODE_META : có
+CLUSTER_MEMBER "1" -down- "0..*" LOG_ENTRY : giữ bản sao
+CLUSTER_MEMBER "1" -right- "0..1" SNAPSHOT : giữ
 @enduml

@@ -1,0 +1,20 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+skinparam ranksep 75
+skinparam nodesep 150
+state Connecting : failure / try node (i + 1) mod 5
+state Connected
+state Joined : command / keep pending, wait for ACK\nevent / lastOffset = offset
+state Waiting
+state Reconnecting : failure / try the next node
+state Resumed
+[*] --> Connecting
+Connecting --> Connected : socket open (node i)
+Connected --> Joined : join OK\n(save playerId, token)
+Joined -down-> Waiting : waiting /\ntransient error ACK
+Waiting -up-> Joined : new GM\nready
+Joined --> Reconnecting : socket closed /\nping timeout
+Waiting --> Reconnecting : socket closed
+Reconnecting --> Resumed : resume OK on another node
+Resumed --> Joined : resend pending command\n(same requestId)
+@enduml
