@@ -127,12 +127,19 @@ describe('UT-M1-01 LengthPrefixCodec & LengthPrefixDecoder', () => {
       null,
       [],
       'string-not-object',
-      { term: 1, lamport: 1, senderId: 1, requestId: '1-1' },
-      { type: '', term: 1, lamport: 1, senderId: 1, requestId: '1-1' },
-      { type: 'RequestVote', term: '1', lamport: 1, senderId: 1, requestId: '1-1' },
-      { type: 'RequestVote', term: 1, lamport: null, senderId: 1, requestId: '1-1' },
-      { type: 'RequestVote', term: 1, lamport: 1, senderId: '1', requestId: '1-1' },
-      { type: 'RequestVote', term: 1, lamport: 1, senderId: 1, requestId: 123 },
+      { term: 1, lamport: 1, senderId: 1, requestId: '1-1', payload: {} },
+      { type: '', term: 1, lamport: 1, senderId: 1, requestId: '1-1', payload: {} },
+      { type: 'UnknownMessageType', term: 1, lamport: 1, senderId: 1, requestId: '1-1', payload: {} },
+      { type: 'RequestVote', term: '1', lamport: 1, senderId: 1, requestId: '1-1', payload: {} },
+      { type: 'RequestVote', term: 1, lamport: null, senderId: 1, requestId: '1-1', payload: {} },
+      { type: 'RequestVote', term: 1, lamport: 1, senderId: '1', requestId: '1-1', payload: {} },
+      { type: 'RequestVote', term: 1, lamport: 1, senderId: 1, requestId: 123, payload: {} },
+      { type: 'RequestVote', term: 1, lamport: 1, senderId: 1, requestId: '1-1' },
+      { type: 'RequestVote', term: 1, lamport: 1, senderId: 1, requestId: '1-1', replyTo: 99, payload: {} },
+      { type: 'RequestVote', term: 1, lamport: 1, senderId: 1, requestId: '1-1', replyTo: null, payload: {} },
+      { type: 'RequestVote', term: 1, lamport: 1, senderId: 1, requestId: '1-1', vclock: '1,2', payload: {} },
+      { type: 'RequestVote', term: 1, lamport: 1, senderId: 1, requestId: '1-1', vclock: [1, '2'], payload: {} },
+      { type: 'RequestVote', term: 1, lamport: 1, senderId: 1, requestId: '1-1', vclock: [1, null], payload: {} },
     ];
 
     for (const shape of invalidShapes) {
@@ -145,5 +152,131 @@ describe('UT-M1-01 LengthPrefixCodec & LengthPrefixDecoder', () => {
     decoder.reset();
     const fresh = makeEnvelope({ requestId: '1-200' });
     expect(decoder.push(codec.encode(fresh))).toEqual([fresh]);
+  });
+
+  it('UT-M1-01 preserves partialFrames and trailing frames on mid-chunk body error', () => {
+    const codec = new LengthPrefixCodec();
+    const decoder = new LengthPrefixDecoder();
+    const validA = makeEnvelope({ requestId: '1-301', payload: { seq: 'A' } });
+    const validC = makeEnvelope({ requestId: '1-303', payload: { seq: 'C' } });
+    const validD = makeEnvelope({ requestId: '1-304', payload: { seq: 'D' } });
+
+    const chunk = Buffer.concat([codec.encode(validA), rawFrame('{broken-json'), codec.encode(validC)]);
+    let caught: unknown;
+    try {
+      decoder.push(chunk);
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(CodecError);
+    expect((caught as CodecError).partialFrames).toEqual([validA, validC]);
+
+    // Trailing validC was returned in partialFrames, leaving buffer empty for validD
+    expect(decoder.push(codec.encode(validD))).toEqual([validD]);
+
+    // FrameTooLargeError mid-chunk is a framing desync: preserves partialFrames and clears buffer
+    const overHeader = Buffer.allocUnsafe(4);
+    overHeader.writeUInt32BE(MAX_FRAME_BYTES + 1, 0);
+    let tooLargeErr: unknown;
+    try {
+      decoder.push(Buffer.concat([codec.encode(validA), overHeader, codec.encode(validC)]));
+    } catch (err) {
+      tooLargeErr = err;
+    }
+    expect(tooLargeErr).toBeInstanceOf(FrameTooLargeError);
+    expect((tooLargeErr as FrameTooLargeError).partialFrames).toEqual([validA]);
+    expect(decoder.push(codec.encode(validD))).toEqual([validD]);
+  });
+
+  it('UT-M1-01 handles split-chunk bad headers and split-chunk corrupt body with non-empty buffer', () => {
+    const codec = new LengthPrefixCodec();
+    const decoder = new LengthPrefixDecoder();
+    const validA = makeEnvelope({ requestId: '1-401', payload: { seq: 'A' } });
+    const validC = makeEnvelope({ requestId: '1-403', payload: { seq: 'C' } });
+    const validD = makeEnvelope({ requestId: '1-404', payload: { seq: 'D' } });
+
+    // Test A1: 2+2 byte split on oversized header
+    const overHeader = Buffer.allocUnsafe(4);
+    overHeader.writeUInt32BE(MAX_FRAME_BYTES + 1, 0);
+    expect(decoder.push(overHeader.subarray(0, 2))).toEqual([]);
+    expect(() => decoder.push(overHeader.subarray(2))).toThrow(FrameTooLargeError);
+    expect(decoder.push(codec.encode(validD))).toEqual([validD]);
+
+    // Test A2: 2+2 byte split on zero-length header
+    const zeroHeader = Buffer.alloc(4, 0);
+    expect(decoder.push(zeroHeader.subarray(0, 2))).toEqual([]);
+    expect(() => decoder.push(zeroHeader.subarray(2))).toThrow(CodecError);
+    expect(decoder.push(codec.encode(validD))).toEqual([validD]);
+
+    // Test B: split [validA][corruptJsonB][validC] across chunks
+    const corruptB = rawFrame('{broken-json');
+    const splitPoint = Math.floor(corruptB.length / 2);
+    const chunk1 = Buffer.concat([codec.encode(validA), corruptB.subarray(0, splitPoint)]);
+    const chunk2 = Buffer.concat([corruptB.subarray(splitPoint), codec.encode(validC)]);
+
+    expect(decoder.push(chunk1)).toEqual([validA]);
+    let splitErr: unknown;
+    try {
+      decoder.push(chunk2);
+    } catch (err) {
+      splitErr = err;
+    }
+    expect(splitErr).toBeInstanceOf(CodecError);
+    expect((splitErr as CodecError).partialFrames).toEqual([validC]);
+    expect(decoder.push(codec.encode(validD))).toEqual([validD]);
+  });
+
+  it('UT-M1-01 preserves first body error, multiple trailing frames, and trailing incomplete bytes', () => {
+    const codec = new LengthPrefixCodec();
+    const decoder = new LengthPrefixDecoder();
+    const validA = makeEnvelope({ requestId: '1-501', payload: { seq: 'A' } });
+    const validD = makeEnvelope({ requestId: '1-504', payload: { seq: 'D' } });
+    const validE = makeEnvelope({ requestId: '1-505', payload: { seq: 'E' } });
+    const encodedE = codec.encode(validE);
+    const splitE = Math.floor(encodedE.length / 2);
+
+    const chunk = Buffer.concat([
+      codec.encode(validA),
+      rawFrame('{broken-json'),
+      rawFrame(JSON.stringify({ type: 'UnknownType' })),
+      codec.encode(validD),
+      encodedE.subarray(0, splitE),
+    ]);
+
+    let caught: unknown;
+    try {
+      decoder.push(chunk);
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(CodecError);
+    expect((caught as CodecError).message).toContain('Malformed JSON frame');
+    expect((caught as CodecError).partialFrames).toEqual([validA, validD]);
+    expect(decoder.push(encodedE.subarray(splitE))).toEqual([validE]);
+  });
+
+  it('UT-M1-01 accepts an envelope of exact MAX_FRAME_BYTES and rejects MAX_FRAME_BYTES + 1', () => {
+    const codec = new LengthPrefixCodec();
+    const decoder = new LengthPrefixDecoder();
+    const base = makeEnvelope({ payload: { blob: '' } });
+    const overhead = Buffer.byteLength(JSON.stringify(base), 'utf8');
+    const exactPadLength = MAX_FRAME_BYTES - overhead;
+
+    const exactEnv = makeEnvelope({ payload: { blob: 'x'.repeat(exactPadLength) } });
+    expect(Buffer.byteLength(JSON.stringify(exactEnv), 'utf8')).toBe(MAX_FRAME_BYTES);
+
+    const encoded = codec.encode(exactEnv);
+    expect(encoded.readUInt32BE(0)).toBe(MAX_FRAME_BYTES);
+    expect(decoder.push(encoded)).toEqual([exactEnv]);
+
+    const oversizedByOne = makeEnvelope({ payload: { blob: 'x'.repeat(exactPadLength + 1) } });
+    expect(Buffer.byteLength(JSON.stringify(oversizedByOne), 'utf8')).toBe(MAX_FRAME_BYTES + 1);
+    expect(() => codec.encode(oversizedByOne)).toThrow(FrameTooLargeError);
+
+    const overHeader = Buffer.allocUnsafe(4);
+    overHeader.writeUInt32BE(MAX_FRAME_BYTES + 1, 0);
+    expect(() => decoder.push(overHeader)).toThrow(FrameTooLargeError);
   });
 });
