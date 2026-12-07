@@ -7,8 +7,12 @@
 export interface SnapshotData {
   lastIncludedOffset: number;
   lastIncludedTerm: number;
-  /** GameState đã serialize bằng canonical JSON. */
+  /**
+   * GameState đã serialize thành **chuỗi** canonical JSON (Map/Set bọc `__type`, xem docs/05 §5.4).
+   * Core chỉ lưu và trả lại nguyên chuỗi; `GameNode.attach` từ chối khởi động nếu không phải chuỗi.
+   */
   state: unknown;
+  /** `sha256(state)` tính trên đúng chuỗi ở trên. */
   stateHash: string;
 }
 
