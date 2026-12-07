@@ -4,7 +4,7 @@
 The class model is split by layer. Names match the source files under \code{src/}. The stereotype \code{<<pure>>} marks classes without side effects.
 
 \subsubsection{The shared contract}
-\fig[0.32]{diagrams-8}{Class diagram: the shared contract between the core and the game}
+\fig[0.45]{diagrams-8}{Class diagram: the shared contract between the core and the game}
 \code{ActionLogPort} is the only interface shared between the consensus core and the game. The core guarantees three properties:
 \begin{enumerate}
   \item \code{onCommitted} is called exactly once for each offset, in strictly increasing order without gaps, on \textbf{every} node (GM and backups), including during replay at start-up;
@@ -12,6 +12,8 @@ The class model is split by layer. Names match the source files under \code{src/
   \item \code{propose()} resolves only after the entry is committed, that is, stored on a majority.
 \end{enumerate}
 \code{RaftActionLog} is the real implementation; \code{FakeActionLog} assigns offsets in memory and is used to test the game on its own.
+\fig[0.5]{diagrams-8b}{Class diagram: the secondary ports (forward, snapshot, fault injection)}
+The snapshot \code{state} is a canonical JSON \textit{string}, with \code{Map} and \code{Set} tagged by \code{\_\_type}, and \code{stateHash} is \code{sha256(state)}.
 
 \subsubsection{Transport layer (M1)}
 \fig[0.6]{diagrams-9}{Class diagram: transport layer}
@@ -22,11 +24,13 @@ The class model is split by layer. Names match the source files under \code{src/
 \code{ConsensusModule} owns the role, term and vote; it persists \code{currentTerm} and \code{votedFor} through \code{MetaStore}. \code{ReplicationService} owns the log through \code{LogStore} and keeps, on the GM, \code{nextOffset} and \code{matchOffset} for every peer. It computes \code{commitOffset} and drives \code{applyCommitted()}, which feeds \code{onCommitted}.
 
 \subsubsection{Game layer (M5--M7)}
-\fig[0.75]{diagrams-11}{Class diagram: game layer}
+\fig[0.75]{diagrams-11}{Class diagram: game state and the pure state machine}
+\fig[0.45]{diagrams-11b}{Class diagram: game rules and the phase controller}
 \code{GameStateMachine.apply(state, entry)} is a pure function returning the new state, a result (\code{ok} or a reject reason) and the domain events to publish. Rule checks, deduplication and the role, night and vote logic all live inside it or in the pure helpers it calls. \code{PhaseController} is the only stateful game component: it runs only on the GM, starts the deadline timer and proposes the barrier and result entries.
 
 \subsubsection{Interface layer (M8, M9, Stats)}
-\fig[0.6]{diagrams-12}{Class diagram: interface layer}
+\fig[0.6]{diagrams-12}{Class diagram: interface layer (gateway)}
+\fig[0.6]{diagrams-12b}{Class diagram: admin HTTP and the command-line clients}
 
 \subsection{Data model}
 The \textbf{single source of truth is \code{log.jsonl}}. Game state, the deduplication table and the clientSeq table can all be rebuilt by replaying the log. There is no database: the ``database'' of WolfNet is the replicated log plus snapshots. The separate write-ahead log of v1 is dropped because the log already is the WAL.
@@ -39,7 +43,9 @@ data/node-<id>/
 config/cluster.json   # fixed node list
 \end{lstlisting}
 
-\fig[0.8]{diagrams-13}{Entity--relationship diagram}
+\fig[0.4]{diagrams-13}{Entity--relationship diagram: data on disk}
+\fig[0.55]{diagrams-13b}{Entity--relationship diagram: game views rebuilt from the log}
+\fig[0.5]{diagrams-13c}{Entity--relationship diagram: round views rebuilt from the log}
 \noindent \code{ROUND}, \code{NIGHT\_ACTION}, \code{VOTE} and the other game entities are not physical tables. They are \textit{views} over the log: each record is a \code{LOG\_ENTRY} of the matching type. The diagram shows how they relate.
 
 \begin{table}[H]

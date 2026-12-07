@@ -1,0 +1,70 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+skinparam ranksep 55
+skinparam nodesep 35
+interface TransportPort <<interface>> {
+  +start(): Promise<void>
+  +send(to, env: Envelope): void
+  +onMessage(h: (from, env) => void): void
+  +stop(): Promise<void>
+}
+class TcpTransport {
+  -sockets: Map<number, Socket>
+  -reconnectBackoffMs: number
+}
+class InMemoryTransport
+class InMemoryNetwork {
+  +register(id, t): void
+  +deliver(from, to, env): void
+}
+class LengthPrefixCodec {
+  +encode(env): Buffer
+}
+class LengthPrefixDecoder {
+  +push(chunk: Buffer): Envelope[]
+  +reset(): void
+}
+class FaultInjector {
+  +decide(from, to): number | null
+}
+class RpcClient {
+  -pending: Map<string, Deferred>
+  +call(to, type, payload, timeoutMs): Promise<Envelope>
+  +notify(to, type, payload): void
+}
+class RpcServer {
+  +register(type, handler): void
+}
+class ElectionStub {
+  +requestVote(to, args)
+}
+class ReplicationStub {
+  +appendEntries(to, args)
+}
+class ForwardStub {
+  +forward(to, cmd, timeoutMs)
+  +whoIsGM(ask, timeoutMs)
+}
+class Envelope {
+  +type: MessageType
+  +term: number
+  +lamport: number
+  +senderId: number
+  +requestId: string
+  +replyTo?: string
+  +payload: unknown
+}
+TransportPort <|.. TcpTransport
+TransportPort <|.. InMemoryTransport
+InMemoryTransport --> InMemoryNetwork
+TcpTransport --> LengthPrefixCodec
+TcpTransport --> LengthPrefixDecoder
+TcpTransport --> FaultInjector
+InMemoryNetwork --> FaultInjector
+RpcClient --> TransportPort
+RpcServer --> TransportPort
+ElectionStub --> RpcClient
+ReplicationStub --> RpcClient
+ForwardStub --> RpcClient
+RpcClient ..> Envelope
+@enduml

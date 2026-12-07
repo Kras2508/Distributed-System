@@ -1,0 +1,28 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+skinparam ranksep 80
+skinparam nodesep 110
+state Lobby : PlayerJoined / add the player\nGameStarted{seed} / assign roles
+state Night {
+  state NightOpen : NightAction / overwrite same actor
+  state NightClosed
+  [*] --> NightOpen
+  NightOpen --> NightClosed : PhaseClosed{all | timeout}
+  NightClosed --> [*] : NightResolved
+}
+state Day {
+  state DayOpen : CastVote / overwrite same voter
+  state DayClosed
+  [*] --> DayOpen
+  DayOpen --> DayClosed : PhaseClosed{all | timeout}
+  DayClosed --> [*] : VoteTallied
+}
+state Ended
+[*] --> Lobby
+Lobby --> Night : PhaseStarted{NIGHT, 1}
+Night --> Day : PhaseStarted\n{DAY, r}
+Day --> Night : PhaseStarted\n{NIGHT, r + 1}
+Night --> Ended : GameEnded{winner}
+Day --> Ended : GameEnded{winner}
+Ended --> [*]
+@enduml

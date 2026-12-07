@@ -1,0 +1,23 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+skinparam ranksep 80
+actor "Player" as P
+rectangle "WolfNet system" {
+  usecase "UC01\nJoin the room" as UC01
+  usecase "UC05\nSee the night result" as UC05
+  usecase "UC07\nSee the day result\nand the game end" as UC07
+  usecase "UC03\nReceive a secret role" as UC03
+  usecase "UC06\nVote to hang" as UC06
+  usecase "UC08\nReconnect (resume)" as UC08
+  usecase "UC09\nVerify token" as UC09
+}
+P --- UC01
+P --- UC05
+P --- UC07
+P --- UC03
+P --- UC06
+P --- UC08
+UC03 ..> UC09 : <<include>>
+UC06 ..> UC09 : <<include>>
+UC08 ..> UC09 : <<include>>
+@enduml

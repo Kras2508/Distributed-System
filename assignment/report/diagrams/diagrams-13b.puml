@@ -1,0 +1,47 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+skinparam ranksep 60
+skinparam nodesep 50
+class LOG_ENTRY {
+  +offset: int {PK}
+}
+class GAME {
+  +gameId: string {PK}
+  +phase: LOBBY | NIGHT | DAY | ENDED
+  +round: int
+  +seed: int
+  +hostId: string {FK}
+  +winner: string | null
+}
+class PLAYER {
+  +playerId: string {PK}
+  +name: string
+  {field} +tokenHash: string {sha256(token)}
+  +role: WOLF | GUARD | SEER | VILLAGER
+  +alive: bool
+  +joinedOffset: int
+}
+class ROUND {
+  +round: int {PK}
+  +phase: string {PK}
+}
+class PROCESSED_REQUEST {
+  +requestId: string {PK}
+  +offset: int
+  +result: ok | rejected + reason
+}
+class CLIENT_SEQ {
+  +clientId: string {PK}
+  +maxCommittedSeq: int
+}
+class STATS_TX <<Could>> {
+  +txId: string {PK}
+  +decision: COMMIT | ABORT
+}
+LOG_ENTRY "0..*" -- "1" GAME : belongs to
+LOG_ENTRY "1" -- "0..1" PROCESSED_REQUEST : produces
+GAME "1" -- "0..*" ROUND : contains
+GAME "1" -- "5..10" PLAYER : has
+GAME "1" -- "0..1" STATS_TX : records
+PLAYER "1" -- "1" CLIENT_SEQ : has
+@enduml

@@ -1,0 +1,12 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+skinparam ranksep 90
+skinparam nodesep 140
+actor "Player\n(client CLI)" as player
+actor "Operator\n(admin CLI)" as op
+component "WolfNet\n\n5-node cluster that runs a Werewolf game\nand elects a new GM on failure" as wolf <<system>>
+component "Stats service\n\nStores game results (Could)" as stats <<system>>
+player --> wolf : WebSocket (Socket.IO)\ncommands + events
+op --> wolf : HTTP admin\nstatus, fault injection
+wolf --> stats : TCP RPC\n2PC PREPARE / COMMIT
+@enduml

@@ -1,0 +1,29 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+skinparam ranksep 70
+skinparam nodesep 30
+node "Player machine" as pc {
+  artifact "Client CLI #1..#n\nSocket.IO to :300x" as cli
+  artifact "Admin CLI\nHTTP to :500x" as adm
+}
+node "WolfNet cluster (Docker Compose, network wolfnet)" as cluster {
+  node "node-1\nws:3001\nrpc:4001\nadmin:5001" as n1
+  node "node-2\nws:3002\nrpc:4002\nadmin:5002" as n2
+  node "node-3\nws:3003\nrpc:4003\nadmin:5003" as n3
+  node "node-4\nws:3004\nrpc:4004\nadmin:5004" as n4
+  node "node-5 (GM, term t)\nws:3005  rpc:4005  admin:5005" as n5
+}
+node "stats-service (Could)\nrpc:4100\n2PC participant" as st
+cli --> cluster
+adm --> cluster
+n1 -- n5
+n2 -- n5
+n3 -- n5
+n4 -- n5
+n5 ..> st
+note right of n5
+  GM ↔ backup:
+  AppendEntries, RequestVote, Forward
+  (TCP, frame length-prefix + JSON)
+end note
+@enduml

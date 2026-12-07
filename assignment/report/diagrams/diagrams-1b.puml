@@ -1,0 +1,12 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+actor "Player" as P
+actor "Host" as H
+actor "Wolf" as W
+actor "Guard" as G
+actor "Seer" as S
+P <|-- H
+P <|-- W
+P <|-- G
+P <|-- S
+@enduml

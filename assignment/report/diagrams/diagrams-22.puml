@@ -1,0 +1,22 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+autonumber
+participant "Node 5\n(GM, term 1)" as GM5
+participant "Node 4" as N4
+participant "Node 3" as N3
+participant "Nodes 1, 2" as N12
+note over GM5, N12 : network splits {4, 5} | {1, 2, 3}
+GM5 -> N4 : AppendEntries offset 43 (Vote A)
+N4 --> GM5 : AppendAck
+note over GM5 : 2/5 < 3 → no commit.\nCheck-quorum fails → steps down to Backup;\nclients on this side see "waiting"
+note over N3 : timeout → Candidate, term 2
+N3 -> N12 : RequestVote {term 2, lastLog (1,42)}
+N12 --> N3 : granted → 3/5, N3 is GM of term 2
+N3 -> N12 : commit NoOp 43, then Vote B at 44
+note over GM5, N12 : network heals
+N3 -> N4 : AppendEntries {term 2, prev (2,43), [Vote B 44]}
+N4 --> N3 : reject: N4's offset 43 has term 1\n(conflictOffset 43)
+N3 -> N4 : AppendEntries {prev (1,42), [NoOp 43, Vote B 44]}
+N4 -> N4 : truncate (1,43) Vote A, write the term-2 entries
+note over GM5 : same: sees term 2 → Backup,\ntruncates (1,43), catches up
+@enduml

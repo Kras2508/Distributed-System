@@ -1,0 +1,18 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+autonumber
+participant "Node 1\n(just restarted)" as N1
+database "Node 1 disk" as D
+participant "GM\n(term 3)" as GM
+N1 -> D : read meta.json {term 2, votedFor 4, commitOffset 60}
+N1 -> D : read snapshot.json {lastIncludedOffset 55, stateHash}
+N1 -> N1 : state is a string and sha256(state) == stateHash ?\n→ decodeState (otherwise refuse to start)
+N1 -> D : read log.jsonl, replay 56..60 → lastApplied 60
+N1 -> N1 : role = Backup, start the election timer
+GM -> N1 : AppendEntries {term 3, prev (3,75), [76]}
+N1 --> GM : reject, conflictOffset 61 (log ends at 60)
+GM -> N1 : AppendEntries {prev (2,60), [61..76], commit 75}
+N1 -> D : write 61..76, fsync
+N1 --> GM : AppendAck {76}
+N1 -> N1 : apply 61..75,\nstateHash at 75 equals every other node
+@enduml

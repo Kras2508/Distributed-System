@@ -1,0 +1,75 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+skinparam ranksep 55
+skinparam nodesep 30
+class GameGateway <<NestJS WebSocketGateway /game>> {
+  +handleJoin(socket, msg)
+  +handleResume(socket, msg)
+  +handleStart(msg)
+  +handleNightAction(msg)
+  +handleCastVote(msg)
+  +handleState(socket, msg)
+  +broadcast(e: DomainEvent): void
+  +clusterStatus(s): void
+}
+class GameService {
+  -joins: Map<requestId, Promise<JoinAck>>
+  +join(msg): Promise<JoinAck>
+  +start(msg): Promise<ClientAck>
+  +nightAction(msg): Promise<ClientAck>
+  +castVote(msg): Promise<ClientAck>
+  +resume(msg): ResumeAck
+  +view(msg): object
+}
+interface Submitter <<interface>> {
+  +submit(cmd: ProposedEntry): Promise<ClientAck>
+}
+class CommandForwarder {
+  +submit(cmd): Promise<ClientAck>
+  -ackAfterApply(cmd, offset, deadline)
+}
+class TokenService {
+  +issue(): {token, tokenHash}
+  +verify(state, playerId, token): boolean
+}
+class GameNode {
+  +publisher: EventPublisher
+  +applied: AppliedTracker
+  +state: GameState
+  +lookupProcessed(requestId)
+  +stateHash(): string
+  +attach(deps): Promise<void>
+}
+class EventPublisher {
+  +publish(events): void
+  +replayFrom(state, playerId, lastOffset)
+  +roomsFor(state, playerId): string[]
+}
+class AppliedTracker {
+  +lastApplied: number
+  +notify(offset): void
+  +waitUntil(offset, timeoutMs, clock)
+}
+class ClusterWatch {
+  +attach(log): void
+  +current(): 'ok' | 'waiting'
+}
+class PhaseController
+interface ActionLogPort <<interface>>
+interface ForwardPort <<interface>>
+interface SnapshotPort <<interface>>
+GameGateway --> GameService
+GameService --> Submitter
+GameService --> TokenService
+GameService --> GameNode
+Submitter <|.. CommandForwarder
+CommandForwarder --> ActionLogPort
+CommandForwarder --> ForwardPort
+CommandForwarder --> AppliedTracker
+GameNode *-- EventPublisher
+GameNode *-- AppliedTracker
+GameNode *-- PhaseController
+GameNode --> ActionLogPort
+GameNode --> SnapshotPort
+ClusterWatch --> ActionLogPort
+@enduml

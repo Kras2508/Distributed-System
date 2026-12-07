@@ -39,7 +39,7 @@ không trùng, không mâu thuẫn**.
 Mọi diagram trong `docs/` viết bằng PlantUML (UML chuẩn, trắng đen, nét vẽ tay) ở `docs/diagrams/*.puml`;
 ảnh PNG nằm ở `docs/diagrams/png/` và được nhúng vào markdown. Sửa `.puml` xong thì chạy
 `scripts/render-uml.sh [file.puml…]` (dùng `plantuml` cài sẵn, nếu không có thì chạy qua podman/docker).
-Hình tiếng Anh của báo cáo nằm ở `report/diagrams.md`; build lại hình + PDF: `npm run diagrams`.
+Hình tiếng Anh của báo cáo nằm ở `report/diagrams/*.puml` (danh sách: `report/diagrams.md`); build lại hình + PDF: `npm run diagrams`.
 
 ## Cấu trúc mã nguồn
 

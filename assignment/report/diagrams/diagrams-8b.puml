@@ -1,0 +1,41 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+skinparam ranksep 60
+skinparam nodesep 40
+interface ForwardPort <<interface>> {
+  +forward(to, cmd, timeoutMs): Promise<ForwardReply>
+  +whoIsGM(ask, timeoutMs): Promise<WhoIsGMReply | null>
+}
+interface SnapshotPort <<interface>> {
+  +save(s: SnapshotData): Promise<void>
+  +load(): Promise<SnapshotData | null>
+}
+interface FaultInjectorPort <<interface>> {
+  +rules(): FaultRules
+  +setDrop(pct): void
+  +setDelay(ms): void
+  +partition(reachable: number[]): void
+  +pause(seconds): void
+  +heal(): void
+  +decide(from, to): number | null
+}
+class SnapshotData {
+  +lastIncludedOffset: number
+  +lastIncludedTerm: number
+  +state: string <<canonical JSON>>
+  +stateHash: string
+}
+class ForwardStub <<Qbao>>
+class SnapshotStore <<Qbao>>
+class FaultInjector <<Qbao>>
+class CommandForwarder <<Kras>>
+class GameNode <<Kras>>
+class AdminController <<Kras>>
+ForwardPort <|.. ForwardStub
+SnapshotPort <|.. SnapshotStore
+FaultInjectorPort <|.. FaultInjector
+SnapshotPort ..> SnapshotData
+CommandForwarder --> ForwardPort
+GameNode --> SnapshotPort
+AdminController --> FaultInjectorPort
+@enduml
