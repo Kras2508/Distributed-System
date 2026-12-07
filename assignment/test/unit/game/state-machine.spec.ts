@@ -183,6 +183,90 @@ describe('UT-M7-06 game rules inside apply', () => {
   });
 });
 
+describe('UT-M7-06 rejection branches', () => {
+  /** Night 1 → day 1 open, with v1 killed in the night. */
+  function dayOpen() {
+    const g = startedGame();
+    const [v1] = g.byRole('VILLAGER');
+    const s = applyAll(g.state, [
+      g.log.sys('PhaseClosed', { phase: 'NIGHT', round: 1, reason: 'all' }),
+      g.log.sys('NightResolved', { round: 1, deaths: [v1], seerResult: null }),
+      g.log.sys('PhaseStarted', { phase: 'DAY', round: 1, deadlineMs: 60000 }),
+    ]);
+    return { ...g, state: s, dead: v1 };
+  }
+
+  it('UT-M7-06 a wolf cannot kill another wolf; a dead player cannot act at night', () => {
+    const log = new GameLog();
+    for (let i = 1; i <= 8; i += 1) log.join(`p${i}`);
+    log.cmd('p1', 'GameStarted', { seed: SEED, requestedBy: 'p1' });
+    log.sys('PhaseStarted', { phase: 'NIGHT', round: 1, deadlineMs: 30000 });
+    const s = replay(log.entries);
+    const wolves = [...s.players.values()].filter((p) => p.role === 'WOLF').map((p) => p.playerId);
+    expect(wolves).toHaveLength(2);
+    expect(apply(s, log.cmd(wolves[0], 'NightAction', { kind: 'kill', targetId: wolves[1] })).result.reason).toBe('BAD_TARGET');
+    const villager = [...s.players.values()].find((p) => p.role === 'VILLAGER')!.playerId;
+    const deadWolf = { ...s, players: new Map(s.players) };
+    deadWolf.players.set(wolves[0], { ...s.players.get(wolves[0])!, alive: false });
+    expect(apply(deadWolf, log.cmd(wolves[0], 'NightAction', { kind: 'kill', targetId: villager })).result.reason).toBe('NOT_ALIVE');
+  });
+
+  it('UT-M7-06 a vote after the day PhaseClosed is Rejected(PHASE_CLOSED); a vote for a dead player is BAD_TARGET', () => {
+    const { log, state, byRole, dead } = dayOpen();
+    const [wolf] = byRole('WOLF');
+    const [, v2] = byRole('VILLAGER');
+    expect(apply(state, log.cmd(v2, 'CastVote', { targetId: dead })).result.reason).toBe('BAD_TARGET');
+    const closed = apply(state, log.sys('PhaseClosed', { phase: 'DAY', round: 1, reason: 'timeout' })).state;
+    const late = apply(closed, log.cmd(v2, 'CastVote', { targetId: wolf }));
+    expect(late.result.reason).toBe('PHASE_CLOSED');
+    expect(late.state.votes.size).toBe(0);
+  });
+
+  it('UT-M7-06 a second VoteTallied for the same round is ignored (ADR-03)', () => {
+    const { log, state, byRole } = dayOpen();
+    const [wolf] = byRole('WOLF');
+    const [guard] = byRole('GUARD');
+    let s = apply(state, log.sys('PhaseClosed', { phase: 'DAY', round: 1, reason: 'all' })).state;
+    s = apply(s, log.sys('VoteTallied', { round: 1, hanged: guard, counts: { [guard]: 3 } })).state;
+    const second = apply(s, log.sys('VoteTallied', { round: 1, hanged: wolf, counts: { [wolf]: 3 } }));
+    expect(second.result.ok).toBe(false);
+    expect(second.events).toEqual([]);
+    expect(second.state.players.get(guard)!.alive).toBe(false);
+    expect(second.state.players.get(wolf)!.alive).toBe(true);
+  });
+
+  it('UT-M7-06 the same playerId cannot join twice', () => {
+    const log = new GameLog();
+    const s = apply(createInitialGameState(), log.join('p1')).state;
+    const dup = apply(s, log.cmd('other', 'PlayerJoined', { playerId: 'p1', name: 'X', tokenHash: 'h2' }));
+    expect(dup.result.reason).toBe('BAD_TARGET');
+    expect(dup.state.players.get('p1')!.name).toBe('P1');
+  });
+
+  it('UT-M7-06 lastProtected follows NightResolved: the protected target is blocked next night, reset when the guard skips', () => {
+    const { log, state, byRole } = startedGame();
+    const [guard] = byRole('GUARD');
+    const [wolf] = byRole('WOLF');
+    const [v1, v2] = byRole('VILLAGER');
+    const night = (round: number, protect: string | null) => [
+      ...(protect ? [log.cmd(guard, 'NightAction', { kind: 'protect', targetId: protect })] : []),
+      log.sys('PhaseClosed', { phase: 'NIGHT', round, reason: 'all' }),
+      log.sys('NightResolved', { round, deaths: [], seerResult: null }),
+      log.sys('PhaseStarted', { phase: 'DAY', round, deadlineMs: 1 }),
+      log.sys('PhaseClosed', { phase: 'DAY', round, reason: 'all' }),
+      log.sys('VoteTallied', { round, hanged: null, counts: {} }),
+      log.sys('PhaseStarted', { phase: 'NIGHT', round: round + 1, deadlineMs: 1 }),
+    ];
+    let s = applyAll(state, night(1, v1));
+    expect(s.lastProtected).toBe(v1);
+    expect(apply(s, log.cmd(guard, 'NightAction', { kind: 'protect', targetId: v1 })).result.reason).toBe('SAME_PROTECT_TWICE');
+    s = applyAll(s, night(2, null));
+    expect(s.lastProtected).toBeNull();
+    expect(apply(s, log.cmd(guard, 'NightAction', { kind: 'protect', targetId: v1 })).result.ok).toBe(true);
+    expect(apply(s, log.cmd(wolf, 'NightAction', { kind: 'kill', targetId: v2 })).result.ok).toBe(true);
+  });
+});
+
 describe('UT-M7-06 dispatch table', () => {
   it('UT-M7-06 every entry type in the contract has exactly one handler (adding a type without rules fails here)', () => {
     expect(Object.keys(HANDLERS).sort()).toEqual([...ENTRY_TYPES].sort());
@@ -194,29 +278,46 @@ describe('UT-M7-06 dispatch table', () => {
 });
 
 describe('UT-M7-07 replay determinism', () => {
-  it('UT-M7-07 replaying the same random log twice gives the same hash (1000 logs)', () => {
+  it('UT-M7-07 replaying the same random multi-round log twice gives the same hash (1000 logs)', () => {
     const kinds = ['kill', 'protect', 'inspect'] as const;
-    const action = fc.record({
-      actor: fc.constantFrom(...PLAYERS),
-      target: fc.constantFrom(...PLAYERS),
-      kind: fc.constantFrom(...kinds),
-      vote: fc.boolean(),
-      close: fc.integer({ min: 0, max: 9 }),
-    });
+    const step = fc.oneof(
+      fc.record({ t: fc.constant('night' as const), actor: fc.constantFrom(...PLAYERS), target: fc.constantFrom(...PLAYERS), kind: fc.constantFrom(...kinds) }),
+      fc.record({ t: fc.constant('vote' as const), actor: fc.constantFrom(...PLAYERS), target: fc.constantFrom(...PLAYERS) }),
+      fc.record({ t: fc.constant('advance' as const), death: fc.option(fc.constantFrom(...PLAYERS), { nil: null }) }),
+      fc.record({ t: fc.constant('dupResult' as const), death: fc.constantFrom(...PLAYERS) }),
+    );
     fc.assert(
-      fc.property(fc.integer({ min: 0, max: 2 ** 31 - 1 }), fc.array(action, { maxLength: 40 }), (seed, actions) => {
+      fc.property(fc.integer({ min: 0, max: 2 ** 31 - 1 }), fc.array(step, { maxLength: 60 }), (seed, steps) => {
         const log = new GameLog();
         PLAYERS.forEach((p) => log.join(p));
         log.cmd('p1', 'GameStarted', { seed, requestedBy: 'p1' });
         log.sys('PhaseStarted', { phase: 'NIGHT', round: 1, deadlineMs: 1 });
-        for (const a of actions) {
-          if (a.close === 0) log.sys('PhaseClosed', { phase: 'NIGHT', round: 1, reason: 'all' });
-          else if (a.vote) log.cmd(a.actor, 'CastVote', { targetId: a.target });
-          else log.cmd(a.actor, 'NightAction', { kind: a.kind, targetId: a.target });
+        let phase: 'NIGHT' | 'DAY' = 'NIGHT';
+        let round = 1;
+        for (const x of steps) {
+          if (x.t === 'night') log.cmd(x.actor, 'NightAction', { kind: x.kind, targetId: x.target });
+          else if (x.t === 'vote') log.cmd(x.actor, 'CastVote', { targetId: x.target });
+          else if (x.t === 'dupResult') {
+            if (phase === 'NIGHT') log.sys('NightResolved', { round, deaths: [x.death], seerResult: null });
+            else log.sys('VoteTallied', { round, hanged: x.death, counts: { [x.death]: 1 } });
+          } else {
+            const deaths = x.death ? [x.death] : [];
+            log.sys('PhaseClosed', { phase, round, reason: 'all' });
+            if (phase === 'NIGHT') {
+              log.sys('NightResolved', { round, deaths, seerResult: null });
+              log.sys('PhaseStarted', { phase: 'DAY', round, deadlineMs: 1 });
+              phase = 'DAY';
+            } else {
+              log.sys('VoteTallied', { round, hanged: x.death, counts: {} });
+              round += 1;
+              log.sys('PhaseStarted', { phase: 'NIGHT', round, deadlineMs: 1 });
+              phase = 'NIGHT';
+            }
+          }
         }
         const a1 = replay(log.entries);
         const a2 = replay(log.entries.map((e) => structuredClone(e)));
-        return hashState(a1) === hashState(a2);
+        return hashState(a1) === hashState(a2) && a1.round === round;
       }),
       { numRuns: 1000 },
     );
