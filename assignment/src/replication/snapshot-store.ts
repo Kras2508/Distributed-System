@@ -20,57 +20,20 @@ export interface SnapshotFsOps {
 export interface SnapshotStoreDeps {
   fs?: SnapshotFsOps;
   /**
-   * Custom hash verifier used by both `save()` and `load()`.
-   * Callers using custom hash algorithms must inject `verifyHash` so `save` and `load` agree.
+   * The game layer's state hash algorithm (`sha256(canonicalJson(GameState))`, docs/05 §5.4),
+   * injected by the composition root so the algorithm has a single owner. Required for
+   * non-string states; a string state is already canonical JSON and is hashed as-is.
    */
-  verifyHash?: (state: unknown, hash: string) => boolean;
+  hashState?: (state: unknown) => string;
+  /** Called with the reason whenever `load()` discards `snapshot.json` (observability, CT-11). */
+  onDiscard?: (reason: string) => void;
 }
 
 const WIN_IGNORED_FSYNC_DIR_CODES = new Set(['EISDIR', 'EPERM', 'EINVAL', 'EBADF']);
 
-const compareStrings = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-
-const isOmittedProperty = (v: unknown): boolean =>
-  v === undefined || typeof v === 'function' || typeof v === 'symbol';
-
-/**
- * Serializes any JSON-compatible value (plus Map and Set) into a deterministic canonical JSON string.
- * Byte-identical to the game layer's `canonicalJson` (src/game/hash.ts) for every GameState value:
- * object keys sorted, Map -> `{"__type":"Map","entries":[[k,v],...]}` and
- * Set -> `{"__type":"Set","values":[...]}`, both sorted by canonical element string (docs/05).
- */
-export function canonicalJson(value: unknown): string {
-  if (value === null || value === undefined || typeof value === 'function' || typeof value === 'symbol') return 'null';
-  if (typeof value === 'boolean') return value ? 'true' : 'false';
-  if (typeof value === 'number') return Number.isFinite(value) ? JSON.stringify(value) : 'null';
-  if (typeof value === 'string') return JSON.stringify(value);
-  if (typeof value === 'bigint') return JSON.stringify(value.toString());
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? 'null' : JSON.stringify(value.toISOString());
-  if (Array.isArray(value)) return '[' + value.map((item) => canonicalJson(item)).join(',') + ']';
-  if (value instanceof Map) {
-    const entries = Array.from(value.entries(), ([k, v]) => [canonicalJson(k), canonicalJson(v)] as const);
-    entries.sort(([ka], [kb]) => compareStrings(ka, kb));
-    return `{"__type":"Map","entries":[${entries.map(([k, v]) => `[${k},${v}]`).join(',')}]}`;
-  }
-  if (value instanceof Set) {
-    const items = Array.from(value, (item) => canonicalJson(item)).sort(compareStrings);
-    return `{"__type":"Set","values":[${items.join(',')}]}`;
-  }
-  const obj = value as Record<string, unknown> & { toJSON?: () => unknown };
-  if (typeof obj.toJSON === 'function') return canonicalJson(obj.toJSON());
-  const keys = Object.keys(obj).filter((k) => !isOmittedProperty(obj[k])).sort(compareStrings);
-  return '{' + keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',') + '}';
-}
-
-/** Computes SHA-256 hex digest of `canonicalJson(state)`. */
-export function computeStateHash(state: unknown): string {
-  return crypto.createHash('sha256').update(canonicalJson(state)).digest('hex');
-}
-
-function defaultVerifyHash(state: unknown, hash: string): boolean {
-  return typeof state === 'string'
-    ? crypto.createHash('sha256').update(state).digest('hex') === hash
-    : computeStateHash(state) === hash;
+/** sha256 hex of an already-canonical JSON string (docs/05 §5.4: stateHash = sha256(canonicalJson)). */
+function sha256Hex(text: string): string {
+  return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
 function getErrnoCode(err: unknown): string | undefined {
@@ -202,14 +165,23 @@ export class SnapshotStore implements SnapshotPort {
   private readonly snapshotPath: string;
   private readonly tmpPath: string;
   private readonly fs: SnapshotFsOps;
-  private readonly verifyHash: (state: unknown, hash: string) => boolean;
+  private readonly hashState?: (state: unknown) => string;
+  private readonly onDiscard: (reason: string) => void;
   private opChain: Promise<void> = Promise.resolve();
 
   constructor(private readonly dataDir: string, deps?: SnapshotStoreDeps) {
     this.snapshotPath = path.join(dataDir, 'snapshot.json');
     this.tmpPath = path.join(dataDir, 'snapshot.json.tmp');
     this.fs = deps?.fs ?? createRealSnapshotFsOps();
-    this.verifyHash = deps?.verifyHash ?? defaultVerifyHash;
+    this.hashState = deps?.hashState;
+    this.onDiscard = deps?.onDiscard ?? (() => undefined);
+  }
+
+  /** Hashes `state` with the injected game algorithm; a string state is hashed directly. */
+  private digest(state: unknown): string {
+    if (typeof state === 'string') return sha256Hex(state);
+    if (!this.hashState) throw new Error('SnapshotStore needs deps.hashState to hash a non-string state');
+    return this.hashState(state);
   }
 
   private runSerialized<T>(op: () => Promise<T>): Promise<T> {
@@ -219,20 +191,19 @@ export class SnapshotStore implements SnapshotPort {
   }
 
   /**
-   * Validates `snapshot` (including `verifyHash(state, stateHash)`), then atomically writes and
-   * fsyncs it to `snapshot.json` via `snapshot.json.tmp`. Callers using custom hash algorithms
-   * must inject `SnapshotStoreDeps.verifyHash` so `save()` and `load()` agree.
+   * Validates `snapshot` (including `stateHash === hashState(state)`), then atomically writes and
+   * fsyncs it to `snapshot.json` via `snapshot.json.tmp`.
    */
   async save(snapshot: SnapshotData): Promise<void> {
     return this.runSerialized(async () => {
       const encodedState = validateSnapshotForSave(snapshot);
-      if (!this.verifyHash(snapshot.state, snapshot.stateHash)) {
+      if (this.digest(snapshot.state) !== snapshot.stateHash) {
         throw new Error('Invalid snapshot stateHash: does not match computed hash');
       }
       if (this.fs.mkdir) {
         await this.fs.mkdir(this.dataDir, { recursive: true });
       }
-      const payload = canonicalJson({
+      const payload = JSON.stringify({
         lastIncludedOffset: snapshot.lastIncludedOffset,
         lastIncludedTerm: snapshot.lastIncludedTerm,
         state: encodedState,
@@ -272,15 +243,21 @@ export class SnapshotStore implements SnapshotPort {
       try {
         parsed = JSON.parse(raw);
       } catch {
-        return null;
+        return this.discard('snapshot.json is not valid JSON');
       }
 
       if (!isValidSnapshotData(parsed)) {
-        return null;
+        return this.discard('snapshot.json has an invalid schema');
       }
       const decodedState = decodeSnapshotState(parsed.state);
-      if (!this.verifyHash(decodedState, parsed.stateHash)) {
-        return null;
+      let actualHash: string;
+      try {
+        actualHash = this.digest(decodedState);
+      } catch (err: unknown) {
+        return this.discard(`cannot hash snapshot state: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      if (actualHash !== parsed.stateHash) {
+        return this.discard('snapshot.json stateHash does not match its state');
       }
 
       return {
@@ -290,5 +267,10 @@ export class SnapshotStore implements SnapshotPort {
         stateHash: parsed.stateHash,
       };
     });
+  }
+
+  private discard(reason: string): null {
+    this.onDiscard(reason);
+    return null;
   }
 }

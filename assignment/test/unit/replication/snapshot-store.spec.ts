@@ -3,12 +3,29 @@ import * as fsPromises from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { SnapshotData } from '../../../src/shared/ports/hooks.port';
-import {
-  SnapshotStore,
-  type SnapshotFsOps,
-  canonicalJson,
-  computeStateHash,
-} from '../../../src/replication/snapshot-store';
+import { SnapshotStore, type SnapshotFsOps } from '../../../src/replication/snapshot-store';
+
+/**
+ * Test-only stand-in for the game layer's hash algorithm. SnapshotStore must use whatever
+ * algorithm it is given (the real one lives in src/game and is injected by src/bootstrap).
+ */
+function testCanonical(value: unknown): string {
+  if (value instanceof Map) {
+    return testCanonical([...value.entries()].sort(([a], [b]) => (String(a) < String(b) ? -1 : 1)));
+  }
+  if (value instanceof Set) return testCanonical([...value].map((v) => testCanonical(v)).sort());
+  if (Array.isArray(value)) return `[${value.map((v) => testCanonical(v)).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    const rec = value as Record<string, unknown>;
+    const keys = Object.keys(rec).filter((k) => rec[k] !== undefined).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${testCanonical(rec[k])}`).join(',')}}`;
+  }
+  if (typeof value === 'bigint') return `${value}n`;
+  return JSON.stringify(value) ?? 'null';
+}
+const sha256 = (text: string): string => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+const computeStateHash = (state: unknown): string => sha256(testCanonical(state));
+const hashState = computeStateHash;
 
 describe('UT-M4-04 SnapshotStore', () => {
   const tempDirs: string[] = [];
@@ -28,66 +45,81 @@ describe('UT-M4-04 SnapshotStore', () => {
     }
   });
 
-  it('UT-M4-04 canonicalJson and computeStateHash are deterministic across key, Map, and Set ordering', () => {
-    const stateA = {
-      round: 2,
-      phase: 'NIGHT',
-      players: new Map([
-        ['p2', { alive: true, role: 'WOLF' }],
-        ['p1', { role: 'SEER', alive: true }],
-      ]),
-      tags: new Set(['beta', 'alpha']),
-      meta: { z: 1, a: [true, null, 'ok', undefined], omitted: undefined },
-    };
-    const stateB = {
-      meta: { a: [true, null, 'ok', undefined], z: 1 },
-      tags: new Set(['alpha', 'beta']),
-      players: new Map([
-        ['p1', { alive: true, role: 'SEER' }],
-        ['p2', { role: 'WOLF', alive: true }],
-      ]),
-      phase: 'NIGHT',
-      round: 2,
-    };
+  it('UT-M4-04 save and load hash object state only through the injected hashState', async () => {
+    const dir = await makeTempDir();
+    const calls: unknown[] = [];
+    const store = new SnapshotStore(dir, {
+      hashState: (state) => {
+        calls.push(state);
+        return 'h:' + testCanonical(state).length;
+      },
+    });
+    const state = { round: 1, players: new Map([['p1', { alive: true }]]) };
+    const stateHash = 'h:' + testCanonical(state).length;
 
-    expect(canonicalJson(stateA)).toBe(canonicalJson(stateB));
-    expect(computeStateHash(stateA)).toBe(computeStateHash(stateB));
-    expect(canonicalJson(new Map([[2, 'two'], [10, 'ten']]))).toBe('{"__type":"Map","entries":[[10,"ten"],[2,"two"]]}');
-    expect(canonicalJson(new Map([[10, 'ten'], [2, 'two']]))).toBe('{"__type":"Map","entries":[[10,"ten"],[2,"two"]]}');
-    expect(canonicalJson(new Set(['b', 'a']))).toBe('{"__type":"Set","values":["a","b"]}');
-    expect(canonicalJson(new Date('2026-01-02T03:04:05.000Z'))).toBe('"2026-01-02T03:04:05.000Z"');
-    expect(canonicalJson(Number.NaN)).toBe('null');
-    expect(canonicalJson(123n)).toBe('"123"');
+    await store.save({ lastIncludedOffset: 3, lastIncludedTerm: 1, state, stateHash });
+    const loaded = await store.load();
+
+    expect(loaded?.stateHash).toBe(stateHash);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual(state);
+    // A store wired with a different algorithm discards the same file instead of trusting it.
+    const reasons: string[] = [];
+    const other = new SnapshotStore(dir, { hashState: computeStateHash, onDiscard: (r) => reasons.push(r) });
+    expect(await other.load()).toBeNull();
+    expect(reasons).toEqual(['snapshot.json stateHash does not match its state']);
   });
 
-  it('UT-M4-04 canonicalJson and computeStateHash match the game-layer canonical hash golden vector', () => {
-    // Golden vector produced by src/game/hash.ts (hashState) for the same state; both layers must agree (docs/05).
-    const state = {
-      round: 2,
-      phase: 'NIGHT',
-      players: new Map<string, unknown>([
-        ['p2', { alive: true, role: 'WOLF' }],
-        ['p1', { role: 'SEER', alive: true, votes: new Set(['p3', 'p2']) }],
-      ]),
-      byRound: new Map<number, unknown>([
-        [10, new Set(['x'])],
-        [2, new Set(['y', 'a"b', 'a#b'])],
-      ]),
-      meta: { z: -0, a: [true, null, 'ok'], omitted: undefined },
-    };
+  it('UT-M4-04 object state without an injected hashState is rejected on save and discarded on load', async () => {
+    const dir = await makeTempDir();
+    const reasons: string[] = [];
+    const bare = new SnapshotStore(dir, { onDiscard: (r) => reasons.push(r) });
+    const state = { round: 1 };
+    await expect(
+      bare.save({ lastIncludedOffset: 1, lastIncludedTerm: 1, state, stateHash: computeStateHash(state) }),
+    ).rejects.toThrow('SnapshotStore needs deps.hashState to hash a non-string state');
 
-    expect(canonicalJson(state)).toBe(
-      '{"byRound":{"__type":"Map","entries":[[10,{"__type":"Set","values":["x"]}],[2,{"__type":"Set","values":["a#b","a\\"b","y"]}]]},' +
-        '"meta":{"a":[true,null,"ok"],"z":0},"phase":"NIGHT",' +
-        '"players":{"__type":"Map","entries":[["p1",{"alive":true,"role":"SEER","votes":{"__type":"Set","values":["p2","p3"]}}],["p2",{"alive":true,"role":"WOLF"}]]},' +
-        '"round":2}',
+    await new SnapshotStore(dir, { hashState }).save({
+      lastIncludedOffset: 1,
+      lastIncludedTerm: 1,
+      state,
+      stateHash: computeStateHash(state),
+    });
+    expect(await bare.load()).toBeNull();
+    expect(reasons).toEqual(['cannot hash snapshot state: SnapshotStore needs deps.hashState to hash a non-string state']);
+  });
+
+  it('UT-M4-04 load reports why snapshot.json is discarded through onDiscard', async () => {
+    const dir = await makeTempDir();
+    const reasons: string[] = [];
+    const store = new SnapshotStore(dir, { hashState, onDiscard: (r) => reasons.push(r) });
+    const snapshotPath = path.join(dir, 'snapshot.json');
+
+    expect(await store.load()).toBeNull();
+    expect(reasons).toEqual([]);
+
+    await fsPromises.writeFile(snapshotPath, '{ not json', 'utf8');
+    expect(await store.load()).toBeNull();
+    await fsPromises.writeFile(snapshotPath, JSON.stringify({ lastIncludedOffset: -1 }), 'utf8');
+    expect(await store.load()).toBeNull();
+    const state = { round: 2 };
+    await fsPromises.writeFile(
+      snapshotPath,
+      JSON.stringify({ lastIncludedOffset: 1, lastIncludedTerm: 1, state, stateHash: 'deadbeef' }),
+      'utf8',
     );
-    expect(computeStateHash(state)).toBe('f4c04081af741b1be9e1db719aa61302abc697471242f850c0365cd177bc9f94');
+    expect(await store.load()).toBeNull();
+
+    expect(reasons).toEqual([
+      'snapshot.json is not valid JSON',
+      'snapshot.json has an invalid schema',
+      'snapshot.json stateHash does not match its state',
+    ]);
   });
 
   it('UT-M4-04 save and load round-trip preserves offset, term, state, and stateHash', async () => {
     const dir = await makeTempDir();
-    const store = new SnapshotStore(dir);
+    const store = new SnapshotStore(dir, { hashState });
     const state = {
       gameId: 'g-1',
       phase: 'DAY',
@@ -123,7 +155,7 @@ describe('UT-M4-04 SnapshotStore', () => {
 
   it('UT-M4-04 load returns null when state is tampered or stateHash does not match', async () => {
     const dir = await makeTempDir();
-    const store = new SnapshotStore(dir);
+    const store = new SnapshotStore(dir, { hashState });
     const state = { round: 1, alive: ['p1', 'p2'] };
     const snapshot: SnapshotData = {
       lastIncludedOffset: 10,
@@ -140,7 +172,7 @@ describe('UT-M4-04 SnapshotStore', () => {
 
     expect(await store.load()).toBeNull();
 
-    // Also test wrong hash with untampered state and custom verifyHash hook.
+    // Also test wrong hash with untampered state and a store wired with another algorithm.
     await fsPromises.writeFile(
       snapshotPath,
       JSON.stringify({ ...snapshot, stateHash: 'deadbeef' }),
@@ -149,13 +181,13 @@ describe('UT-M4-04 SnapshotStore', () => {
     expect(await store.load()).toBeNull();
 
     await store.save(snapshot);
-    const customStore = new SnapshotStore(dir, { verifyHash: () => false });
+    const customStore = new SnapshotStore(dir, { hashState: () => 'other-algorithm' });
     expect(await customStore.load()).toBeNull();
   });
 
   it('UT-M4-04 load returns null when snapshot file is missing, corrupt JSON, or invalid schema', async () => {
     const dir = await makeTempDir();
-    const store = new SnapshotStore(dir);
+    const store = new SnapshotStore(dir, { hashState });
     const snapshotPath = path.join(dir, 'snapshot.json');
 
     expect(await store.load()).toBeNull();
@@ -180,7 +212,7 @@ describe('UT-M4-04 SnapshotStore', () => {
 
   it('UT-M4-04 load ignores leftover snapshot.json.tmp even if it contains valid or corrupt data', async () => {
     const dir = await makeTempDir();
-    const store = new SnapshotStore(dir);
+    const store = new SnapshotStore(dir, { hashState });
     const tmpPath = path.join(dir, 'snapshot.json.tmp');
 
     const tmpState = { round: 99 };
@@ -249,7 +281,7 @@ describe('UT-M4-04 SnapshotStore', () => {
       },
     };
 
-    const store = new SnapshotStore(dir, { fs: mockFs });
+    const store = new SnapshotStore(dir, { fs: mockFs, hashState });
     const state = { round: 2 };
     const snapshot: SnapshotData = {
       lastIncludedOffset: 12,
@@ -302,7 +334,7 @@ describe('UT-M4-04 SnapshotStore', () => {
       },
     };
 
-    const store = new SnapshotStore('/virtual/node-2', { fs: failingFs });
+    const store = new SnapshotStore('/virtual/node-2', { fs: failingFs, hashState });
     const validState = { ok: true };
     const validHash = computeStateHash(validState);
 
@@ -351,7 +383,7 @@ describe('UT-M4-04 SnapshotStore', () => {
       },
     };
 
-    const store = new SnapshotStore('/virtual/node-3', { fs: mockFs });
+    const store = new SnapshotStore('/virtual/node-3', { fs: mockFs, hashState });
     await expect(
       store.save({
         lastIncludedOffset: 1,
@@ -366,7 +398,7 @@ describe('UT-M4-04 SnapshotStore', () => {
 
     const customStore = new SnapshotStore('/virtual/node-3', {
       fs: mockFs,
-      verifyHash: () => false,
+      hashState: () => 'other-algorithm',
     });
     const state = { round: 2 };
     await expect(
@@ -436,7 +468,7 @@ describe('UT-M4-04 SnapshotStore', () => {
       },
     };
 
-    const store = new SnapshotStore(dir, { fs: mockFs });
+    const store = new SnapshotStore(dir, { fs: mockFs, hashState });
     const state1 = { round: 10, phase: 'DAY' };
     const snap1: SnapshotData = {
       lastIncludedOffset: 10,
@@ -465,7 +497,7 @@ describe('UT-M4-04 SnapshotStore', () => {
 
   it('UT-M4-04 save and load lossless round-trip preserves Map and Set instances in GameState', async () => {
     const dir = await makeTempDir();
-    const store = new SnapshotStore(dir);
+    const store = new SnapshotStore(dir, { hashState });
     const gameState = {
       round: 2,
       phase: 'NIGHT',
@@ -510,7 +542,7 @@ describe('UT-M4-04 SnapshotStore', () => {
 
   it('UT-M4-04 save and load support canonical JSON string state without double-quoting hash', async () => {
     const dir = await makeTempDir();
-    const store = new SnapshotStore(dir);
+    const store = new SnapshotStore(dir, { hashState });
     const gameState = {
       round: 4,
       phase: 'DAY',
@@ -519,8 +551,8 @@ describe('UT-M4-04 SnapshotStore', () => {
         ['p2', { alive: true, role: 'WOLF' }],
       ]),
     };
-    const raw = canonicalJson(gameState);
-    const hash = crypto.createHash('sha256').update(raw).digest('hex');
+    const raw = testCanonical(gameState);
+    const hash = sha256(raw);
     const snapshot: SnapshotData = {
       lastIncludedOffset: 30,
       lastIncludedTerm: 4,
@@ -565,7 +597,7 @@ describe('UT-M4-04 SnapshotStore', () => {
       },
     };
 
-    const store = new SnapshotStore('/virtual/node-5', { fs: mockFs });
+    const store = new SnapshotStore('/virtual/node-5', { fs: mockFs, hashState });
     const cyclicObj: Record<string, unknown> = { ok: true };
     cyclicObj.self = cyclicObj;
     const cyclicArr: unknown[] = [1];
@@ -616,7 +648,7 @@ describe('UT-M4-04 SnapshotStore', () => {
 
   it('UT-M4-04 save allows shared non-cyclic references, null-prototype objects, and optional undefined fields', async () => {
     const dir = await makeTempDir();
-    const store = new SnapshotStore(dir);
+    const store = new SnapshotStore(dir, { hashState });
     const sharedRole = { team: 'VILLAGE', alive: true };
     const sharedSet = new Set(['tag-a']);
     const nullProto = Object.assign(Object.create(null) as Record<string, unknown>, { code: 200 });
