@@ -27,6 +27,7 @@ export type JoinAck = { ok: true; playerId: PlayerId; token: string; offset: num
 export type ResumeAck = { ok: true; missed: DomainEvent[]; rooms: string[] } | { ok: false; reason: string };
 
 const KINDS: readonly NightKind[] = ['kill', 'protect', 'inspect'];
+const MAX_JOINS = 1000;
 
 function isReq<T extends Partial<Req>>(m: T): m is T & Req {
   return typeof m.requestId === 'string' && m.requestId.length > 0 && Number.isSafeInteger(m.clientSeq);
@@ -38,7 +39,10 @@ function isReq<T extends Partial<Req>>(m: T): m is T & Req {
  * Socket.IO specifics (rooms, acks) live in GameGateway.
  */
 export class GameService {
-  /** Answers already given to a join, so a retried join on this node returns the same token (ADR-06). */
+  /**
+   * Joins in flight or succeeded, so a retried join on this node returns the same token (ADR-06). A failed join is
+   * removed so a retry with the same requestId really tries again; the oldest entries are evicted past MAX_JOINS.
+   */
   private readonly joins = new Map<string, Promise<JoinAck>>();
 
   constructor(private readonly deps: GameServiceDeps) {}
@@ -47,15 +51,29 @@ export class GameService {
     if (!isReq(msg) || typeof msg.name !== 'string' || msg.name.trim() === '' || msg.name.length > 32) {
       return Promise.resolve({ ok: false, reason: 'BAD_REQUEST' });
     }
-    const cached = this.joins.get(msg.requestId);
+    const requestId = msg.requestId;
+    const cached = this.joins.get(requestId);
     if (cached) return cached;
+    const answer = this.submitJoin(msg as Req & { name: string }).then((ack) => {
+      if (!ack.ok) this.joins.delete(requestId);
+      return ack;
+    });
+    this.joins.set(requestId, answer);
+    if (this.joins.size > MAX_JOINS) this.joins.delete(this.joins.keys().next().value!);
+    return answer;
+  }
+
+  private async submitJoin(msg: Req & { name: string }): Promise<JoinAck> {
     const playerId = `p-${this.deps.nodeId}-${this.deps.newId()}`;
     const { token, tokenHash } = this.deps.tokens.issue();
-    const answer = this.deps.forwarder
-      .submit({ type: 'PlayerJoined', requestId: msg.requestId, clientId: playerId, clientSeq: msg.clientSeq, payload: { playerId, name: msg.name.trim(), tokenHash } })
-      .then((ack): JoinAck => (ack.ok ? { ok: true, playerId, token, offset: ack.offset! } : { ok: false, reason: ack.reason ?? 'REJECTED' }));
-    this.joins.set(msg.requestId, answer);
-    return answer;
+    const ack = await this.deps.forwarder.submit({
+      type: 'PlayerJoined', requestId: msg.requestId, clientId: playerId, clientSeq: msg.clientSeq, payload: { playerId, name: msg.name.trim(), tokenHash },
+    });
+    if (!ack.ok) return { ok: false, reason: ack.reason ?? 'REJECTED' };
+    // The GM dedups by requestId: if an earlier attempt of this join (via another node) won, our playerId/token are
+    // not in the log. Never hand out a token that cannot work; the client must join again with a new requestId.
+    if (this.deps.node.state.players.get(playerId)?.tokenHash !== tokenHash) return { ok: false, reason: 'JOIN_LOST' };
+    return { ok: true, playerId, token, offset: ack.offset! };
   }
 
   start(msg: Partial<Auth & Req>): Promise<ClientAck> {

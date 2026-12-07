@@ -52,6 +52,72 @@ describe('UT-M8-03 GameService protocol and tokens', () => {
     expect(submitted).toHaveLength(1);
   });
 
+  it('UT-M8-03 a join that failed (e.g. TIMEOUT during failover) is not cached: a retry with the same requestId tries again', async () => {
+    const { svc, node, log } = await setup();
+    let down = true;
+    const calls: ProposedEntry[] = [];
+    const flaky = new GameService({
+      nodeId: 3, node, tokens: new TokenService(), newId: () => `x${calls.length}`, newSeed: () => 1,
+      forwarder: {
+        submit: async (cmd) => {
+          calls.push(cmd);
+          if (down) return { ok: false, reason: 'TIMEOUT' };
+          const { offset } = await log.propose(cmd);
+          return { ok: true, offset };
+        },
+      },
+    });
+    expect(await flaky.join({ name: 'An', requestId: 'j-1', clientSeq: 1 })).toEqual({ ok: false, reason: 'TIMEOUT' });
+    down = false;
+    const again = await flaky.join({ name: 'An', requestId: 'j-1', clientSeq: 1 });
+    expect(again).toEqual(expect.objectContaining({ ok: true, playerId: 'p-3-x1' }));
+    expect(calls).toHaveLength(2);
+    expect(svc).toBeDefined();
+  });
+
+  it('UT-M8-03 a join retried on another node that lost to the first attempt (GM dedup) gets JOIN_LOST, never a dead token', async () => {
+    const { svc, node, log } = await setup();
+    const first = await svc.join({ name: 'An', requestId: 'j-1', clientSeq: 1 });
+    expect(first.ok).toBe(true);
+    // Same requestId arrives at another node (its own GameService) after the client switched nodes.
+    const otherNode = new GameService({
+      nodeId: 4, node, tokens: new TokenService(), newId: () => 'y', newSeed: () => 1,
+      forwarder: {
+        submit: async (cmd) => {
+          const r = node.lookupProcessed(cmd.requestId!);
+          if (r) return { ok: r.ok, offset: r.offset };
+          const { offset } = await log.propose(cmd);
+          return { ok: true, offset };
+        },
+      },
+    });
+    expect(await otherNode.join({ name: 'An', requestId: 'j-1', clientSeq: 1 })).toEqual({ ok: false, reason: 'JOIN_LOST' });
+    expect(node.state.players.size).toBe(1);
+  });
+
+  it('UT-M8-03 the join cache is bounded: the oldest answer is evicted past 1000 joins', async () => {
+    let calls = 0;
+    const players = new Map<string, { tokenHash: string }>();
+    const node = { state: { players } } as unknown as GameNode;
+    const svc = new GameService({
+      nodeId: 1, node, tokens: new TokenService(), newId: () => `${calls}`, newSeed: () => 1,
+      forwarder: {
+        submit: async (cmd) => {
+          calls += 1;
+          const p = cmd.payload as { playerId: string; tokenHash: string };
+          players.set(p.playerId, { tokenHash: p.tokenHash });
+          return { ok: true, offset: 1 };
+        },
+      },
+    });
+    for (let i = 0; i <= 1000; i += 1) await svc.join({ name: 'A', requestId: `r${i}`, clientSeq: 1 });
+    const before = calls;
+    await svc.join({ name: 'A', requestId: 'r1000', clientSeq: 1 });
+    expect(calls).toBe(before);
+    await svc.join({ name: 'A', requestId: 'r0', clientSeq: 1 });
+    expect(calls).toBe(before + 1);
+  });
+
   it('UT-M8-03 commands with a wrong or missing token are refused before reaching the log', async () => {
     const { svc, submitted } = await setup();
     const a = await svc.join({ name: 'An', requestId: 'tmp-1', clientSeq: 1 });

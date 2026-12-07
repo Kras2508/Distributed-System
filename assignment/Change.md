@@ -26,8 +26,8 @@ Khi đã sửa docs theo mục nào, đánh dấu ☑ ở mục đó.
 
 | ☐ | Docs | Code | Lý do | Sửa docs |
 |---|---|---|---|---|
-| ☐ | Ack lỗi | Thêm hai lý do `TIMEOUT` (chưa apply kịp trong 5 s) và `NO_RESULT` (đã apply nhưng không thấy kết quả theo requestId) | Không bao giờ ack `ok:true` khi chưa chắc (review #32) | Thêm vào bảng lỗi docs/08 |
-| ☐ | Join retry | Cache join theo `requestId` chỉ nằm trong **một node**. Nếu client đổi node giữa chừng khi join, có thể sinh ra playerId thứ hai | playerId/token sinh ở node cửa ngõ; token thô không được vào log (ADR-06) nên node khác không trả lại được | Ghi giới hạn này ở docs/08 |
+| ☐ | Ack lỗi | Thêm các lý do `TIMEOUT` (chưa apply kịp trong 5 s), `NO_RESULT` (đã apply nhưng không thấy kết quả theo requestId) và `JOIN_LOST` (xem dòng dưới) | Không bao giờ ack `ok:true` khi chưa chắc (review #32, #34) | Thêm vào bảng lỗi docs/08 |
+| ☐ | Join retry | Cache join theo `requestId` chỉ nằm trong **một node**, chỉ giữ join đang chạy hoặc đã thành công (lỗi thì xoá để retry thật), tối đa 1000 mục. Nếu client đổi node khi join đang treo và GM dedup trả kết quả của lần thử trước, node mới trả `JOIN_LOST` thay vì một token không có trong log; client join lại với requestId mới. Lần thử trước có thể để lại một người chơi "ma" trong phòng chờ | playerId/token sinh ở node cửa ngõ; token thô không được vào log (ADR-06) nên node khác không trả lại được | Ghi giới hạn này ở docs/08 |
 | ☐ | Room `game` | Socket vào room `game` **trước** khi gửi join | Để người join cũng nhận `PlayerJoined` của chính mình; room `game` là công khai | Ghi vào docs/08 §8.2 |
 | ☐ | Resume sau khi node khởi động lại từ snapshot | History sự kiện của node chỉ có các sự kiện **sau** snapshot | Snapshot lưu state, không lưu sự kiện; client vẫn xem được trạng thái bằng lệnh `state` | Ghi vào docs/08 |
 | ☐ | docs/10 không có ID test riêng cho client CLI | Test `scripts/client-session.ts` nằm ở `test/unit/gateway/client-session.spec.ts` với ID `UT-M8-03` | AT-L-05 chỉ cho test/unit/<tầng>; phần pending/resend thuộc Resume (UT-M8-03) | Thêm dòng vào docs/10 nếu muốn tách riêng ID |
