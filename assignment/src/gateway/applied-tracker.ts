@@ -28,6 +28,23 @@ export class AppliedTracker {
     return new Promise((resolve) => this.waiters.push({ offset, resolve }));
   }
 
+  /**
+   * Like wait(), but gives up after `timeoutMs` on the given clock; true if the offset was applied.
+   * A timed-out waiter is removed so isolated nodes do not accumulate waiters.
+   */
+  async waitUntil(offset: number, timeoutMs: number, clock: { sleep(ms: number): Promise<void> }): Promise<boolean> {
+    if (offset <= this.applied) return true;
+    let done = false;
+    let resolveWaiter: () => void = () => undefined;
+    const reached = new Promise<void>((resolve) => {
+      resolveWaiter = resolve;
+      this.waiters.push({ offset, resolve });
+    }).then(() => (done = true));
+    await Promise.race([reached, clock.sleep(timeoutMs)]);
+    if (!done) this.waiters = this.waiters.filter((w) => w.resolve !== resolveWaiter);
+    return done || offset <= this.applied;
+  }
+
   pending(): number {
     return this.waiters.length;
   }

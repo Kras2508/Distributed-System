@@ -235,6 +235,30 @@ describe('UT-M7-06 rejection branches', () => {
     expect(second.state.players.get(wolf)!.alive).toBe(true);
   });
 
+  it('UT-M7-06 a night action during the day is WRONG_PHASE; protect/inspect a dead player is BAD_TARGET', () => {
+    const { log, state, byRole, dead } = dayOpen();
+    const [wolf] = byRole('WOLF');
+    const [seer] = byRole('SEER');
+    const [, v2] = byRole('VILLAGER');
+    expect(apply(state, log.cmd(wolf, 'NightAction', { kind: 'kill', targetId: v2 })).result.reason).toBe('WRONG_PHASE');
+    const night2 = applyAll(state, [
+      log.sys('PhaseClosed', { phase: 'DAY', round: 1, reason: 'all' }),
+      log.sys('VoteTallied', { round: 1, hanged: null, counts: {} }),
+      log.sys('PhaseStarted', { phase: 'NIGHT', round: 2, deadlineMs: 1 }),
+    ]);
+    expect(apply(night2, log.cmd(seer, 'NightAction', { kind: 'inspect', targetId: dead })).result.reason).toBe('BAD_TARGET');
+  });
+
+  it('UT-M7-06 the seer result goes only to player:<seerId>, the night result to everyone', () => {
+    const { log, state, byRole } = startedGame();
+    const [wolf] = byRole('WOLF');
+    const [seer] = byRole('SEER');
+    const closed = apply(state, log.sys('PhaseClosed', { phase: 'NIGHT', round: 1, reason: 'all' })).state;
+    const out = apply(closed, log.sys('NightResolved', { round: 1, deaths: [], seerResult: { seerId: seer, targetId: wolf, isWolf: true } }));
+    expect(out.events.map((e) => [e.topic, e.name])).toEqual([['game', 'NightResult'], [`player:${seer}`, 'SeerResult']]);
+    expect(JSON.stringify(out.events[0].data)).not.toContain(wolf);
+  });
+
   it('UT-M7-06 the same playerId cannot join twice', () => {
     const log = new GameLog();
     const s = apply(createInitialGameState(), log.join('p1')).state;

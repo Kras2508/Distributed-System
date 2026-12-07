@@ -9,15 +9,21 @@ import type { ForwardArgs, ForwardReply, WhoIsGMReply } from '../../../src/share
 
 const CMD: ProposedEntry = { type: 'CastVote', requestId: 'p1-4', clientId: 'p1', clientSeq: 4, payload: { targetId: 'p2' } };
 
-/** Virtual clock: sleep advances time instantly and runs an optional hook (to change the world between retries). */
-function virtualClock(onSleep: (now: number) => void = () => undefined): Clock & { t: number } {
+/**
+ * Virtual clock: short sleeps (retries) advance time instantly and run an optional hook; long sleeps (the
+ * apply-wait deadline) stay pending until the test calls expire(), so a test decides when the deadline passes.
+ */
+function virtualClock(onSleep: (now: number) => void = () => undefined): Clock & { t: number; expire: () => void } {
+  const long: (() => void)[] = [];
   const c = {
     t: 0,
     now: () => c.t,
     sleep: async (ms: number) => {
+      if (ms >= 1000) return new Promise<void>((resolve) => long.push(() => ((c.t += ms), resolve())));
       c.t += ms;
       onSleep(c.t);
     },
+    expire: () => long.splice(0).forEach((f) => f()),
   };
   return c;
 }
@@ -25,6 +31,8 @@ function virtualClock(onSleep: (now: number) => void = () => undefined): Clock &
 class FakeForward implements ForwardPort {
   calls: { to: number; cmd: ForwardArgs }[] = [];
   whoCalls: number[] = [];
+  whoTimeouts: number[] = [];
+  onWho?: (timeoutMs: number) => void;
   constructor(
     private readonly reply: (to: number, n: number) => ForwardReply,
     private readonly who: (ask: number) => WhoIsGMReply | null = () => null,
@@ -33,8 +41,10 @@ class FakeForward implements ForwardPort {
     this.calls.push({ to, cmd });
     return this.reply(to, this.calls.length);
   }
-  async whoIsGM(ask: number): Promise<WhoIsGMReply | null> {
+  async whoIsGM(ask: number, timeoutMs: number): Promise<WhoIsGMReply | null> {
     this.whoCalls.push(ask);
+    this.whoTimeouts.push(timeoutMs);
+    this.onWho?.(timeoutMs);
     return this.who(ask);
   }
 }
@@ -86,7 +96,8 @@ describe('UT-M8-02 CommandForwarder', () => {
     const log = new FakeActionLog({ nodeId: 1, initialRole: { role: 'BACKUP', term: 1, leaderId: 2 } });
     const forward = new FakeForward((to) => (to === 2 ? { ok: false, reason: 'NOT_LEADER', leaderId: 3 } : { ok: true, offset: 5 }));
     const clock = virtualClock();
-    const { fwd, applied } = setup({ log, forward, clock });
+    const { fwd, applied, results } = setup({ log, forward, clock });
+    results.set(CMD.requestId!, { offset: 5, ok: true });
     applied.notify(5);
     expect(await fwd.submit(CMD)).toEqual({ ok: true, offset: 5 });
     expect(forward.calls.map((c) => c.to)).toEqual([2, 3]);
@@ -101,7 +112,8 @@ describe('UT-M8-02 CommandForwarder', () => {
     const { fwd } = setup({ log, forward, clock });
     expect(await fwd.submit(CMD)).toEqual({ ok: false, reason: 'TIMEOUT' });
     expect(clock.t).toBe(5000);
-    expect(forward.whoCalls).toHaveLength(25 * 4);
+    // 24 retry rounds × 4 peers; at t = 5000 the deadline is reached so no peer is asked any more.
+    expect(forward.whoCalls).toHaveLength(24 * 4);
     expect(forward.calls).toHaveLength(0);
   });
 
@@ -113,7 +125,8 @@ describe('UT-M8-02 CommandForwarder', () => {
       (ask) => (elected && ask === 3 ? { leaderId: 4, term: 3 } : null),
     );
     const clock = virtualClock((t) => (elected = t >= 1000));
-    const { fwd, applied } = setup({ log, forward, clock });
+    const { fwd, applied, results } = setup({ log, forward, clock });
+    results.set(CMD.requestId!, { offset: 12, ok: true });
     applied.notify(12);
     expect(await fwd.submit(CMD)).toEqual({ ok: true, offset: 12 });
     expect(forward.calls).toEqual([{ to: 4, cmd: CMD }]);
@@ -124,10 +137,12 @@ describe('UT-M8-02 CommandForwarder', () => {
     const log = new FakeActionLog({ nodeId: 1, initialRole: { role: 'GM', term: 1, ready: false } });
     const proposeSpy = jest.spyOn(log, 'propose');
     const clock = virtualClock((t) => t === 600 && log.commitNoOp());
-    const { fwd, applied } = setup({ log, forward: new FakeForward(() => ({ ok: false })), clock });
+    const { fwd, applied, results } = setup({ log, forward: new FakeForward(() => ({ ok: false })), clock });
     const ack = fwd.submit(CMD);
     await flush();
-    applied.notify(10);
+    const offset = log.entries().find((e) => e.requestId === CMD.requestId)!.offset;
+    results.set(CMD.requestId!, { offset, ok: true });
+    applied.notify(offset);
     const result = await ack;
     expect(result.ok).toBe(true);
     expect(proposeSpy).toHaveBeenCalledTimes(1);
@@ -140,6 +155,38 @@ describe('UT-M8-02 CommandForwarder', () => {
     const { fwd } = setup({ log, forward, clock: virtualClock() });
     expect(await fwd.submit(CMD)).toEqual({ ok: false, reason: 'BAD_TOKEN' });
     expect(forward.calls).toHaveLength(1);
+  });
+});
+
+describe('UT-M8-02 CommandForwarder never answers a false OK', () => {
+  it('UT-M8-02 committed but this node never applies it before the deadline → TIMEOUT (not OK), waiter cleaned up', async () => {
+    const log = new FakeActionLog({ nodeId: 1, initialRole: { role: 'BACKUP', term: 1, leaderId: 2 } });
+    const clock = virtualClock();
+    const { fwd, applied } = setup({ log, forward: new FakeForward(() => ({ ok: true, offset: 30 })), clock });
+    const ack = fwd.submit(CMD);
+    await flush();
+    expect(applied.pending()).toBe(1);
+    clock.expire();
+    expect(await ack).toEqual({ ok: false, offset: 30, reason: 'TIMEOUT' });
+    expect(applied.pending()).toBe(0);
+  });
+
+  it('UT-M8-02 applied but no result recorded for the requestId → NO_RESULT instead of OK', async () => {
+    const log = new FakeActionLog({ nodeId: 1, initialRole: { role: 'BACKUP', term: 1, leaderId: 2 } });
+    const { fwd, applied } = setup({ log, forward: new FakeForward(() => ({ ok: true, offset: 7 })), clock: virtualClock() });
+    applied.notify(7);
+    expect(await fwd.submit(CMD)).toEqual({ ok: false, offset: 7, reason: 'NO_RESULT' });
+  });
+
+  it('UT-M8-02 slow WhoIsGM peers never push the answer past the 5 s deadline', async () => {
+    const log = new FakeActionLog({ nodeId: 1, initialRole: { role: 'CANDIDATE', term: 2, leaderId: null } });
+    const forward = new FakeForward(() => ({ ok: false }));
+    const clock = virtualClock();
+    forward.onWho = (timeoutMs) => (clock.t += timeoutMs);
+    const { fwd } = setup({ log, forward, clock });
+    expect(await fwd.submit(CMD)).toEqual({ ok: false, reason: 'TIMEOUT' });
+    expect(clock.t).toBeLessThanOrEqual(5000);
+    expect(forward.whoTimeouts.every((ms) => ms > 0 && ms <= 500)).toBe(true);
   });
 });
 
