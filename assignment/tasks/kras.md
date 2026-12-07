@@ -92,7 +92,7 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
-| ☐ | `KR-04a` FakeActionLog (**làm đầu tiên**, cùng ngữ nghĩa bản thật) | 1.5 | UT-M8-04 |
+| ☑ | `KR-04a` FakeActionLog (**làm đầu tiên**, cùng ngữ nghĩa bản thật) | 1.5 | UT-M8-04 |
 | ☐ | `KR-04b` EventPublisher: emit kèm offset, history, quyền xem theo player | 2 | UT-M8-01 |
 | ☐ | `KR-04c` GameGateway (NestJS `/game`, room `game`, `player:<id>`, `wolves`) | 2.5 | UT-M8-01 |
 | ☐ | `KR-04d` `createApp` (bootstrap/app.ts) + client CLI | 2.5 | — |
