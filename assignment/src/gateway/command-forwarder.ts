@@ -55,11 +55,11 @@ export class CommandForwarder {
     let leaderHint: NodeId | null = this.deps.actionLog.roleInfo().leaderId;
     for (;;) {
       const attempt = await this.attempt(cmd, leaderHint);
-      if ('offset' in attempt) return this.ackAfterApply(cmd, attempt.offset);
+      if ('offset' in attempt) return this.ackAfterApply(cmd, attempt.offset, deadline);
       if ('fail' in attempt) return { ok: false, reason: attempt.fail };
       if (this.deps.clock.now() + this.retryMs > deadline) return { ok: false, reason: 'TIMEOUT' };
       await this.deps.clock.sleep(this.retryMs);
-      leaderHint = attempt.leaderId ?? (await this.whoIsGM());
+      leaderHint = attempt.leaderId ?? (await this.whoIsGM(deadline));
     }
   }
 
@@ -82,18 +82,27 @@ export class CommandForwarder {
     return { retry: true, leaderId: reply.leaderId !== leader ? reply.leaderId ?? null : null };
   }
 
-  private async whoIsGM(): Promise<NodeId | null> {
+  /** Asks peers one by one, never past the overall deadline (ADR-05: the client waits at most maxWaitMs). */
+  private async whoIsGM(deadline: number): Promise<NodeId | null> {
     for (const peer of this.deps.peers) {
-      const reply = await this.deps.forward.whoIsGM(peer, this.rpcTimeoutMs);
+      const left = deadline - this.deps.clock.now();
+      if (left <= 0) return null;
+      const reply = await this.deps.forward.whoIsGM(peer, Math.min(this.rpcTimeoutMs, left));
       if (reply && reply.leaderId !== null) return reply.leaderId;
     }
     return null;
   }
 
-  private async ackAfterApply(cmd: ProposedEntry, offset: number): Promise<ClientAck> {
-    await this.deps.applied.wait(offset);
-    const result = cmd.requestId !== undefined ? this.deps.resultOf(cmd.requestId) : undefined;
-    if (!result) return { ok: true, offset };
+  /**
+   * Committed at `offset`: answer only once THIS node applied it (FR-M8-05). If this node cannot catch up before
+   * the deadline (isolated, lagging) the client gets TIMEOUT and retries with the same requestId — never a false OK.
+   */
+  private async ackAfterApply(cmd: ProposedEntry, offset: number, deadline: number): Promise<ClientAck> {
+    const applied = await this.deps.applied.waitUntil(offset, Math.max(deadline - this.deps.clock.now(), this.retryMs), this.deps.clock);
+    if (!applied) return { ok: false, offset, reason: 'TIMEOUT' };
+    if (cmd.requestId === undefined) return { ok: true, offset };
+    const result = this.deps.resultOf(cmd.requestId);
+    if (!result) return { ok: false, offset, reason: 'NO_RESULT' };
     return result.ok ? { ok: true, offset: result.offset } : { ok: false, offset: result.offset, reason: result.reason };
   }
 }
