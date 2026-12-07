@@ -78,7 +78,6 @@ export function createApp(nodeId: number, opts: AppOptions = {}): WolfApp {
   let adminHttp: INestApplication | null = null;
   const exit = opts.exit ?? ((code: number) => process.exit(code));
   const killSwitch = new KillAfterSwitch(exit);
-  const committed = new CommittedLog();
 
   const app: WolfApp = {
     node,
@@ -94,11 +93,12 @@ export function createApp(nodeId: number, opts: AppOptions = {}): WolfApp {
       const logger = opts.logger ?? createNodeLogger({ nodeId, clock: new LamportClock(), getTerm: () => core.actionLog.roleInfo().term, level: listen ? 'info' : 'silent' });
       const onError = (err: unknown) => logger.warn({ err }, 'game: proposal or snapshot failed');
       const actionLog = killSwitch.wrap(core.actionLog);
-      actionLog.onCommitted((e) => committed.record(e));
+      const log = new CommittedLog(() => core.status().lamport);
+      actionLog.onCommitted((e) => log.record(e));
       app.admin = {
         status: () => core.status(),
         faults: core.faults,
-        log: (from) => committed.from(from),
+        log: (from) => log.from(from),
         killAfter: (t) => killSwitch.arm(t),
         exit,
         setTimeout: (fn, ms) => setTimeout(fn, ms),
