@@ -53,6 +53,9 @@ function isValidSnapshotData(value: unknown): value is SnapshotData {
   return isNonNegativeInt(r.lastIncludedOffset) && isNonNegativeInt(r.lastIncludedTerm) && isNonEmptyString(r.stateHash) && 'state' in r && r.state !== undefined;
 }
 
+/** Key marking an encoded Map / Set / escaped Object in snapshot.json. */
+const TAG = '__wolfType';
+
 function encodeSnapshotState(value: unknown, seen: Set<object> = new Set()): unknown {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
   if (typeof value === 'number') {
@@ -65,12 +68,12 @@ function encodeSnapshotState(value: unknown, seen: Set<object> = new Set()): unk
   try {
     if (value instanceof Map) {
       return {
-        __wolfType: 'Map',
+        [TAG]: 'Map',
         entries: Array.from(value.entries(), ([k, v]) => [encodeSnapshotState(k, seen), encodeSnapshotState(v, seen)]),
       };
     }
     if (value instanceof Set) {
-      return { __wolfType: 'Set', values: Array.from(value.values(), (v) => encodeSnapshotState(v, seen)) };
+      return { [TAG]: 'Set', values: Array.from(value.values(), (v) => encodeSnapshotState(v, seen)) };
     }
     if (typeof (value as { toJSON?: unknown }).toJSON === 'function') {
       throw new Error('Invalid snapshot state: object with toJSON() is not supported');
@@ -86,31 +89,41 @@ function encodeSnapshotState(value: unknown, seen: Set<object> = new Set()): unk
       throw new Error(`Invalid snapshot state: ${name} is not supported`);
     }
     const record = value as Record<string, unknown>;
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(record)) {
-      if (record[key] !== undefined) out[key] = encodeSnapshotState(record[key], seen);
+    const keys = Object.keys(record).filter((key) => record[key] !== undefined);
+    if (keys.includes(TAG)) {
+      // Escape a plain object that itself has a `__wolfType` key so it can never be read back as a tag.
+      return { [TAG]: 'Object', entries: keys.map((key) => [key, encodeSnapshotState(record[key], seen)]) };
     }
+    const out: Record<string, unknown> = {};
+    for (const key of keys) out[key] = encodeSnapshotState(record[key], seen);
     return out;
   } finally {
     seen.delete(value);
   }
 }
 
+const isPairList = (v: unknown): v is [unknown, unknown][] =>
+  Array.isArray(v) && v.every((e) => Array.isArray(e) && e.length === 2);
+
+/**
+ * Inverse of encodeSnapshotState. Every object written with a `__wolfType` key is a tag (plain
+ * objects owning that key are escaped as `Object`), so tags are unambiguous. A malformed tag is
+ * kept as a plain object; its hash then mismatches and load() discards the snapshot.
+ */
 function decodeSnapshotState(value: unknown): unknown {
   if (Array.isArray(value)) return value.map((item) => decodeSnapshotState(item));
   if (typeof value === 'object' && value !== null) {
     const record = value as Record<string, unknown>;
     const keys = Object.keys(record);
-    if (
-      keys.length === 2 &&
-      record.__wolfType === 'Map' &&
-      Array.isArray(record.entries) &&
-      record.entries.every((e) => Array.isArray(e) && e.length === 2)
-    ) {
+    const tag = keys.length === 2 ? record[TAG] : undefined;
+    if (tag === 'Map' && isPairList(record.entries)) {
       return new Map(record.entries.map(([k, v]) => [decodeSnapshotState(k), decodeSnapshotState(v)]));
     }
-    if (keys.length === 2 && record.__wolfType === 'Set' && Array.isArray(record.values)) {
+    if (tag === 'Set' && Array.isArray(record.values)) {
       return new Set(record.values.map((v) => decodeSnapshotState(v)));
+    }
+    if (tag === 'Object' && isPairList(record.entries) && record.entries.every(([k]) => typeof k === 'string')) {
+      return Object.fromEntries(record.entries.map(([k, v]) => [k, decodeSnapshotState(v)]));
     }
     const out: Record<string, unknown> = {};
     for (const key of keys) out[key] = decodeSnapshotState(record[key]);

@@ -195,19 +195,74 @@ describe('UT-M4-04 SnapshotStore', () => {
     await fsPromises.writeFile(snapshotPath, '{not valid json', 'utf8');
     expect(await store.load()).toBeNull();
 
+    // Every candidate carries the CORRECT hash for its state, so only the schema check can reject it.
+    const reasons: string[] = [];
+    const schemaStore = new SnapshotStore(dir, { hashState, onDiscard: (r) => reasons.push(r) });
+    const state = { round: 1 };
+    const good = { lastIncludedOffset: 1, lastIncludedTerm: 1, state, stateHash: hashState(state) };
     const invalidSchemas: unknown[] = [
       null,
       [],
-      { lastIncludedOffset: -1, lastIncludedTerm: 1, state: {}, stateHash: 'abc' },
-      { lastIncludedOffset: 1, lastIncludedTerm: -2, state: {}, stateHash: 'abc' },
-      { lastIncludedOffset: 1.5, lastIncludedTerm: 1, state: {}, stateHash: 'abc' },
-      { lastIncludedOffset: 1, lastIncludedTerm: 1, state: {}, stateHash: '' },
-      { lastIncludedOffset: 1, lastIncludedTerm: 1, stateHash: 'abc' },
+      { ...good, lastIncludedOffset: -1 },
+      { ...good, lastIncludedTerm: -2 },
+      { ...good, lastIncludedOffset: 1.5 },
+      { ...good, lastIncludedTerm: '1' },
+      { ...good, stateHash: '' },
+      { lastIncludedOffset: 1, lastIncludedTerm: 1, stateHash: hashState(undefined) },
     ];
     for (const candidate of invalidSchemas) {
       await fsPromises.writeFile(snapshotPath, JSON.stringify(candidate), 'utf8');
+      expect(await schemaStore.load()).toBeNull();
+    }
+    expect(reasons).toEqual(invalidSchemas.map(() => 'snapshot.json has an invalid schema'));
+
+    // Control: the same well-formed snapshot is accepted.
+    await fsPromises.writeFile(snapshotPath, JSON.stringify(good), 'utf8');
+    expect(await schemaStore.load()).toEqual(good);
+  });
+
+  it('UT-M4-04 plain objects that look like Map/Set tags round-trip unchanged', async () => {
+    const dir = await makeTempDir();
+    const store = new SnapshotStore(dir, { hashState });
+    const state = {
+      fakeMap: { __wolfType: 'Map', entries: [['a', 1]] },
+      fakeSet: { __wolfType: 'Set', values: [1] },
+      nested: { __wolfType: 'Object', entries: [['k', { __wolfType: 'x' }]] },
+      realMap: new Map([['p1', { __wolfType: 'Set', values: [] }]]),
+    };
+    const snapshot: SnapshotData = { lastIncludedOffset: 7, lastIncludedTerm: 2, state, stateHash: hashState(state) };
+
+    await store.save(snapshot);
+    const loaded = await store.load();
+
+    expect(loaded).toEqual(snapshot);
+    const loadedState = loaded!.state as typeof state;
+    expect(loadedState.fakeMap).not.toBeInstanceOf(Map);
+    expect(loadedState.fakeSet).not.toBeInstanceOf(Set);
+    expect(loadedState.realMap).toBeInstanceOf(Map);
+    expect(loadedState.realMap.get('p1')).toEqual({ __wolfType: 'Set', values: [] });
+  });
+
+  it('UT-M4-04 load discards a snapshot whose Map/Set/Object tag is malformed', async () => {
+    const dir = await makeTempDir();
+    const reasons: string[] = [];
+    const store = new SnapshotStore(dir, { hashState, onDiscard: (r) => reasons.push(r) });
+    const snapshotPath = path.join(dir, 'snapshot.json');
+    const malformed = [
+      { __wolfType: 'Map', entries: [['only-key']] },
+      { __wolfType: 'Set', values: 'not-an-array' },
+      { __wolfType: 'Object', entries: [[1, 'non-string key']] },
+    ];
+    for (const bad of malformed) {
+      const intended = { players: new Map([['p1', 1]]) };
+      await fsPromises.writeFile(
+        snapshotPath,
+        JSON.stringify({ lastIncludedOffset: 1, lastIncludedTerm: 1, state: { players: bad }, stateHash: hashState(intended) }),
+        'utf8',
+      );
       expect(await store.load()).toBeNull();
     }
+    expect(reasons).toEqual(malformed.map(() => 'snapshot.json stateHash does not match its state'));
   });
 
   it('UT-M4-04 load ignores leftover snapshot.json.tmp even if it contains valid or corrupt data', async () => {
