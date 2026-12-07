@@ -42,8 +42,12 @@ export class GameNode {
   async attach(deps: GameNodeDeps): Promise<void> {
     this.deps = deps;
     const snap = deps.snapshots ? await deps.snapshots.load() : null;
-    if (snap && typeof snap.state === 'string') {
-      this.current = decodeState(snap.state);
+    if (snap) {
+      // Starting empty would silently diverge (the core replays only after lastIncludedOffset), so refuse loudly.
+      if (typeof snap.state !== 'string') throw new Error('snapshot state is not canonical JSON');
+      const restored = decodeState(snap.state);
+      if (hashState(restored) !== snap.stateHash) throw new Error(`snapshot hash mismatch at offset ${snap.lastIncludedOffset}`);
+      this.current = restored;
       this.applied.notify(snap.lastIncludedOffset);
     }
     this.controller = new PhaseController({
