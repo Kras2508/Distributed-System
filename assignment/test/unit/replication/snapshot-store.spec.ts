@@ -52,11 +52,37 @@ describe('UT-M4-04 SnapshotStore', () => {
 
     expect(canonicalJson(stateA)).toBe(canonicalJson(stateB));
     expect(computeStateHash(stateA)).toBe(computeStateHash(stateB));
-    expect(canonicalJson(new Map([[2, 'two'], [10, 'ten']]))).toBe('[[10,"ten"],[2,"two"]]');
-    expect(canonicalJson(new Map([[10, 'ten'], [2, 'two']]))).toBe('[[10,"ten"],[2,"two"]]');
+    expect(canonicalJson(new Map([[2, 'two'], [10, 'ten']]))).toBe('{"__type":"Map","entries":[[10,"ten"],[2,"two"]]}');
+    expect(canonicalJson(new Map([[10, 'ten'], [2, 'two']]))).toBe('{"__type":"Map","entries":[[10,"ten"],[2,"two"]]}');
+    expect(canonicalJson(new Set(['b', 'a']))).toBe('{"__type":"Set","values":["a","b"]}');
     expect(canonicalJson(new Date('2026-01-02T03:04:05.000Z'))).toBe('"2026-01-02T03:04:05.000Z"');
     expect(canonicalJson(Number.NaN)).toBe('null');
     expect(canonicalJson(123n)).toBe('"123"');
+  });
+
+  it('UT-M4-04 canonicalJson and computeStateHash match the game-layer canonical hash golden vector', () => {
+    // Golden vector produced by src/game/hash.ts (hashState) for the same state; both layers must agree (docs/05).
+    const state = {
+      round: 2,
+      phase: 'NIGHT',
+      players: new Map<string, unknown>([
+        ['p2', { alive: true, role: 'WOLF' }],
+        ['p1', { role: 'SEER', alive: true, votes: new Set(['p3', 'p2']) }],
+      ]),
+      byRound: new Map<number, unknown>([
+        [10, new Set(['x'])],
+        [2, new Set(['y', 'a"b', 'a#b'])],
+      ]),
+      meta: { z: -0, a: [true, null, 'ok'], omitted: undefined },
+    };
+
+    expect(canonicalJson(state)).toBe(
+      '{"byRound":{"__type":"Map","entries":[[10,{"__type":"Set","values":["x"]}],[2,{"__type":"Set","values":["a#b","a\\"b","y"]}]]},' +
+        '"meta":{"a":[true,null,"ok"],"z":0},"phase":"NIGHT",' +
+        '"players":{"__type":"Map","entries":[["p1",{"alive":true,"role":"SEER","votes":{"__type":"Set","values":["p2","p3"]}}],["p2",{"alive":true,"role":"WOLF"}]]},' +
+        '"round":2}',
+    );
+    expect(computeStateHash(state)).toBe('f4c04081af741b1be9e1db719aa61302abc697471242f850c0365cd177bc9f94');
   });
 
   it('UT-M4-04 save and load round-trip preserves offset, term, state, and stateHash', async () => {

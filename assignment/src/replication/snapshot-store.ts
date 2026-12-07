@@ -30,18 +30,14 @@ const WIN_IGNORED_FSYNC_DIR_CODES = new Set(['EISDIR', 'EPERM', 'EINVAL', 'EBADF
 
 const compareStrings = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-function compareCanonicalKeys(a: unknown, b: unknown): number {
-  return typeof a === 'string' && typeof b === 'string'
-    ? compareStrings(a, b)
-    : compareStrings(canonicalJson(a), canonicalJson(b));
-}
-
 const isOmittedProperty = (v: unknown): boolean =>
   v === undefined || typeof v === 'function' || typeof v === 'symbol';
 
 /**
- * Serializes any JSON-compatible value (plus Map and Set) into a deterministic
- * canonical JSON string with lexicographically sorted object keys and Map entries.
+ * Serializes any JSON-compatible value (plus Map and Set) into a deterministic canonical JSON string.
+ * Byte-identical to the game layer's `canonicalJson` (src/game/hash.ts) for every GameState value:
+ * object keys sorted, Map -> `{"__type":"Map","entries":[[k,v],...]}` and
+ * Set -> `{"__type":"Set","values":[...]}`, both sorted by canonical element string (docs/05).
  */
 export function canonicalJson(value: unknown): string {
   if (value === null || value === undefined || typeof value === 'function' || typeof value === 'symbol') return 'null';
@@ -52,12 +48,13 @@ export function canonicalJson(value: unknown): string {
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? 'null' : JSON.stringify(value.toISOString());
   if (Array.isArray(value)) return '[' + value.map((item) => canonicalJson(item)).join(',') + ']';
   if (value instanceof Map) {
-    const entries = Array.from(value.entries()).sort(([ka], [kb]) => compareCanonicalKeys(ka, kb));
-    return '[' + entries.map(([k, v]) => `[${canonicalJson(k)},${canonicalJson(v)}]`).join(',') + ']';
+    const entries = Array.from(value.entries(), ([k, v]) => [canonicalJson(k), canonicalJson(v)] as const);
+    entries.sort(([ka], [kb]) => compareStrings(ka, kb));
+    return `{"__type":"Map","entries":[${entries.map(([k, v]) => `[${k},${v}]`).join(',')}]}`;
   }
   if (value instanceof Set) {
     const items = Array.from(value, (item) => canonicalJson(item)).sort(compareStrings);
-    return '[' + items.join(',') + ']';
+    return `{"__type":"Set","values":[${items.join(',')}]}`;
   }
   const obj = value as Record<string, unknown> & { toJSON?: () => unknown };
   if (typeof obj.toJSON === 'function') return canonicalJson(obj.toJSON());
