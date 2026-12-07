@@ -12,11 +12,16 @@ Các điểm dưới đây thiết kế v2 chưa nói rõ hoặc tự mâu thu�
 | ADR-05 | requestId của Forward khi GM đang bầu cử | Node cửa ngõ giữ lệnh trong hàng đợi, thử lại mỗi 200 ms tối đa 5 s, rồi trả `TIMEOUT`; client retry cùng requestId nên an toàn | FR-M1-08 |
 | ADR-06 | Token được sinh ở đâu | Node cửa ngõ sinh token bằng `crypto.randomBytes(16)`, chỉ đưa `sha256(token)` vào `PlayerJoined`. Mọi node kiểm token bằng hash trong state đã apply | Mục 9.3 |
 | ADR-07 | playerId phải tất định | playerId do node cửa ngõ sinh (`p-${nodeId}-${uuid}`) và nằm trong payload → mọi node có cùng giá trị khi replay | — |
-| ADR-08 | `seed` sinh ở đâu | GM sinh bằng `crypto.randomInt` **trước** append và ghi vào payload; `apply` chỉ đọc seed (không gọi random) | — |
+| ADR-08 | `seed` sinh ở đâu | Node cửa ngõ (`GameService.start`) sinh seed **trước** khi append và ghi vào payload `GameStarted{seed, requestedBy}`; `apply` chỉ đọc seed (không gọi random). Node cửa ngõ có thể không phải GM, nên không cần gọi riêng tới GM | — |
 | ADR-09 | commitOffset lưu trong meta.json (Raft gốc không lưu) | Giữ: chỉ để biết replay tới đâu khi khởi động; nếu meta cũ hơn thực tế thì GM sẽ gửi commitOffset mới qua AppendEntries. Không bao giờ apply quá commitOffset đã lưu khi chưa có GM | — |
 | ADR-10 | Admin message có bị tiêm lỗi? | Admin đi HTTP riêng cổng 500x, không qua FaultInjector, để luôn điều khiển được node bị partition | Mục 9.1 |
 | ADR-11 | Sự kiện `VoteCast` có công khai ai bỏ cho ai? | Có (giống luật Ma Sói thường). Hành động đêm thì không công khai | — |
 | ADR-12 | Sói có biết đồng đội chọn ai? | Có, qua topic `wolves` (sự kiện `WolfAction`) để thống nhất; entry Sói cuối theo offset quyết định | — |
+| ADR-13 | `canonicalJson` đổi `Map` → mảng thì không phân biệt được Map, Set hay mảng thật khi đọc snapshot | Bọc `{"__type":"Map","entries":…}` / `{"__type":"Set","values":…}`; snapshot lưu `state` là **chuỗi** canonical, `stateHash = sha256(state)`; hash sai thì từ chối khởi động | docs/05 §5.4 |
+| ADR-14 | "Đa số" khi kiểm phiếu | `VoteTallier` dùng **đa số tương đối** (plurality); hoà ở đỉnh → không ai bị treo. Đa số tuyệt đối rất hay không đạt trong ván 5–10 người | docs/06 §6.4 |
+| ADR-15 | Join retry qua node khác | Node mới trả `JOIN_LOST` thay vì token không có trong log; client join lại với requestId mới | docs/08 §8.2 |
+| ADR-16 | `kill-after` "trước khi tới đa số" | Tầng admin không thấy bước replication trong core → bọc `propose` và exit ngay sau append (gần đúng) | docs/08 §8.3 |
+| ADR-17 | `createApp(nodeId)` có mở cổng không | `listen` mặc định **true** (main.ts không truyền gì); test và harness phải truyền `{listen:false}` | docs/03 §3.4 |
 
 ## Câu hỏi bảo vệ bổ sung
 

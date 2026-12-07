@@ -1,0 +1,19 @@
+@startuml
+!include style.iuml
+autonumber
+participant "GM\n(coordinator)" as GM
+participant "Log nhân bản" as L
+participant "Stats service\n(participant)" as ST
+GM -> L : commit GameEnded{winner} + StatsTxPrepare{tx1}
+GM -> ST : PREPARE {tx1, gameResult}
+ST -> ST : ghi tạm vào pending, fsync
+ST --> GM : VOTE-COMMIT
+GM -> L : commit StatsTxDecision{tx1, COMMIT}
+destroy GM
+note over GM : crash ở đây
+note over L : GM mới đọc log: tx1 có Decision COMMIT\nnhưng chưa có StatsTxDone
+L -> ST : (GM mới) COMMIT {tx1}
+ST -> ST : pending → committed\n(idempotent theo txId)
+ST --> L : ACK
+L -> L : commit StatsTxDone{tx1}
+@enduml

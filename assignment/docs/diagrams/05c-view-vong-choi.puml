@@ -1,0 +1,42 @@
+@startuml
+!include style.iuml
+skinparam ranksep 90
+skinparam nodesep 130
+class ROUND {
+  +round: int {PK}
+  +phase: string {PK}
+  +startedOffset: int
+  +closedOffset: int
+  +deadlineMs: int
+  +closeReason: all | timeout
+}
+class PLAYER {
+  +playerId: string {PK}
+}
+class NIGHT_ACTION {
+  +offset: int {PK}
+  +kind: kill | protect | inspect
+  +targetId: string {FK}
+}
+class VOTE {
+  +offset: int {PK}
+  +targetId: string {FK}
+}
+class NIGHT_RESULT {
+  +offset: int {PK}
+  +deaths: playerId[]
+  +seerResult: seerId, targetId, isWolf
+}
+class VOTE_TALLY {
+  +offset: int {PK}
+  +hanged: string | null
+  +counts: json
+}
+ROUND "1" -right- "0..*" NIGHT_ACTION : nhận
+NIGHT_ACTION "0..*" -right- "1" PLAYER : thực hiện
+ROUND "1" -right- "0..*" VOTE : nhận
+VOTE "0..*" -right- "1" PLAYER : bỏ
+NIGHT_ACTION -[hidden]down- VOTE
+ROUND "1" -down- "0..1" NIGHT_RESULT : kết thúc đêm
+ROUND "1" -down- "0..1" VOTE_TALLY : kết thúc ngày
+@enduml

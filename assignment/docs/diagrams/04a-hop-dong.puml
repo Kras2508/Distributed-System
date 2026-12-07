@@ -1,0 +1,43 @@
+@startuml
+!include style.iuml
+skinparam ranksep 60
+skinparam nodesep 40
+interface ActionLogPort <<interface>> {
+  +propose(e: ProposedEntry): Promise<ProposeResult>
+  +onCommitted(h: (e: LogEntry) => void): void
+  +onRoleChanged(h: (r: RoleInfo) => void): void
+  +lastApplied(): number
+  +roleInfo(): RoleInfo
+}
+class ProposedEntry {
+  +type: EntryType
+  +requestId?: string
+  +clientId?: string
+  +clientSeq?: number
+  +payload: EntryPayload
+}
+class LogEntry {
+  +term: number
+  +offset: number
+  +lamport?: number
+}
+class RoleInfo {
+  +role: Role
+  +term: number
+  +leaderId: number | null
+  +ready: boolean
+}
+class ProposeResult {
+  +offset: number
+  +term: number
+}
+class RaftActionLog <<Qbao>>
+class FakeActionLog <<Kras, test>>
+ActionLogPort .left.> ProposedEntry
+ProposedEntry <|-- LogEntry
+ActionLogPort ..> LogEntry
+ActionLogPort ..> RoleInfo
+ActionLogPort ..> ProposeResult
+ActionLogPort <|.. RaftActionLog
+ActionLogPort <|.. FakeActionLog
+@enduml

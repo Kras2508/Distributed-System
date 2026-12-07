@@ -17,7 +17,7 @@ không trùng, không mâu thuẫn**.
 | File | Nội dung | Diagram |
 |---|---|---|
 | [docs/01-overview.md](docs/01-overview.md) | Mục tiêu, phạm vi, giả định A1–A7, 9 vấn đề P1–P9 | — |
-| [docs/02-use-cases.md](docs/02-use-cases.md) | Actor, use case, đặc tả UC | Use case (Mermaid + PlantUML) |
+| [docs/02-use-cases.md](docs/02-use-cases.md) | Actor, use case, đặc tả UC | Use case (PlantUML) |
 | [docs/03-architecture.md](docs/03-architecture.md) | Kiến trúc C4, tầng trong node, triển khai | Context, Container, Component, Deployment |
 | [docs/04-class-diagram.md](docs/04-class-diagram.md) | Lớp và interface theo module | Class diagram (5 hình) |
 | [docs/05-data-model.md](docs/05-data-model.md) | Dữ liệu, file trên đĩa, schema entry | ERD |
@@ -36,8 +36,10 @@ không trùng, không mâu thuẫn**.
 | [REVIEW.md](REVIEW.md) | Checklist review PR (Claude dùng tự động) | — |
 | [tasks/claude-review.md](tasks/claude-review.md) | Cài và dùng Claude tự review PR | — |
 
-Mọi diagram trong `docs/` viết bằng Mermaid nên GitHub/VS Code hiển thị trực tiếp. Hình tiếng Anh của
-báo cáo nằm ở `report/diagrams.md`; build lại hình + PDF: `npm run diagrams`.
+Mọi diagram trong `docs/` viết bằng PlantUML (UML chuẩn, trắng đen, nét vẽ tay) ở `docs/diagrams/*.puml`;
+ảnh PNG nằm ở `docs/diagrams/png/` và được nhúng vào markdown. Sửa `.puml` xong thì chạy
+`scripts/render-uml.sh [file.puml…]` (dùng `plantuml` cài sẵn, nếu không có thì chạy qua podman/docker).
+Hình tiếng Anh của báo cáo nằm ở `report/diagrams.md`; build lại hình + PDF: `npm run diagrams`.
 
 ## Cấu trúc mã nguồn
 

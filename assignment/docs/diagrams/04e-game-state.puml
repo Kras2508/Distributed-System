@@ -1,0 +1,92 @@
+@startuml
+!include style.iuml
+skinparam ranksep 55
+skinparam nodesep 35
+class "state-machine" as SM <<module, thuần>> {
+  +apply(state, entry: LogEntry): ApplyOutcome
+  +replay(entries, initial): GameState
+  +lookupProcessed(state, requestId): ProcessedResult
+}
+class "entry-handlers" as EH <<module, thuần>> {
+  +HANDLERS: một handler cho mỗi EntryType
+}
+class ApplyOutcome {
+  +state: GameState
+  +result: ApplyResult
+  +events: DomainEvent[]
+}
+class ApplyResult {
+  +ok: boolean
+  +offset: number
+  +reason?: RejectReason
+}
+class DomainEvent {
+  +topic: 'game' | 'wolves' | 'player:<id>'
+  +name: string
+  +data: unknown
+  +offset: number
+}
+class GameState {
+  +gameId: string
+  +phase: Phase
+  +round: number
+  +seed: number | null
+  +hostId: string | null
+  +phaseDeadlineMs: number
+  +phaseClosed: boolean
+  +resolvedNightRounds: Set<number>
+  +talliedDayRounds: Set<number>
+  +nightActions: Map<string, NightActionRecord>
+  +votes: Map<string, string>
+  +lastProtected: string | null
+  +processed: Map<string, ApplyResult>
+  +clientSeq: Map<string, number>
+  +winner: Team | null
+}
+class Player {
+  +playerId: string
+  +name: string
+  +tokenHash: string
+  +role: RoleCard | null
+  +alive: boolean
+  +joinedOffset: number
+}
+class NightActionRecord {
+  +actorId: string
+  +kind: NightKind
+  +targetId: string
+  +offset: number
+}
+class hash <<module, thuần>> {
+  +canonicalJson(value): string
+  +hashState(state): string
+}
+class "snapshot-codec" as SC <<module, thuần>> {
+  +encodeState(state): {state, stateHash}
+  +decodeState(json): GameState
+}
+enum Phase <<enumeration>> {
+  LOBBY
+  NIGHT
+  DAY
+  ENDED
+}
+enum RoleCard <<enumeration>> {
+  WOLF
+  GUARD
+  SEER
+  VILLAGER
+}
+SM --> EH
+SM ..> ApplyOutcome
+ApplyOutcome *-- ApplyResult
+ApplyOutcome *-- DomainEvent
+ApplyOutcome --> GameState
+GameState "1" *-- "5..10" Player
+GameState "1" *-- "0..*" NightActionRecord
+GameState --> Phase
+Player --> RoleCard
+SC --> hash
+SC ..> GameState
+hash ..> GameState
+@enduml

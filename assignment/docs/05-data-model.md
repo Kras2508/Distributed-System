@@ -27,118 +27,17 @@ config/cluster.json   # danh sách node cố định
 
 ## 5.2 ERD (dữ liệu bền + dữ liệu dựng từ log)
 
-```mermaid
-erDiagram
-  CLUSTER_MEMBER ||--|| NODE_META : "có"
-  CLUSTER_MEMBER ||--o{ LOG_ENTRY : "giữ bản sao"
-  CLUSTER_MEMBER ||--o| SNAPSHOT : "giữ"
-  LOG_ENTRY }o--|| GAME : "thuộc"
-  GAME ||--o{ PLAYER : "có"
-  GAME ||--o{ ROUND : "gồm"
-  ROUND ||--o{ NIGHT_ACTION : "nhận"
-  ROUND ||--o| NIGHT_RESULT : "kết thúc đêm bằng"
-  ROUND ||--o{ VOTE : "nhận"
-  ROUND ||--o| VOTE_TALLY : "kết thúc ngày bằng"
-  PLAYER ||--o{ NIGHT_ACTION : "thực hiện"
-  PLAYER ||--o{ VOTE : "bỏ"
-  PLAYER ||--o{ PROCESSED_REQUEST : "gửi"
-  PLAYER ||--|| CLIENT_SEQ : "có"
-  LOG_ENTRY ||--o| PROCESSED_REQUEST : "sinh ra"
-  GAME ||--o| STATS_TX : "ghi kết quả (Could)"
+![Dữ liệu bền trên đĩa](diagrams/png/05a-du-lieu-ben.png)
 
-  CLUSTER_MEMBER {
-    int nodeId PK
-    string host
-    int wsPort
-    int rpcPort
-    int adminPort
-    string status "alive | suspected (bộ nhớ)"
-  }
-  NODE_META {
-    int nodeId PK,FK
-    int currentTerm "không giảm"
-    int votedFor "null | nodeId"
-    int commitOffset
-  }
-  LOG_ENTRY {
-    int offset PK "1, 2, 3 ..."
-    int term "term của GM đã append"
-    string type "EntryType"
-    string requestId "nullable, unique"
-    string clientId "= playerId"
-    int clientSeq
-    json payload
-    int lamport "quan sát"
-  }
-  SNAPSHOT {
-    int lastIncludedOffset
-    int lastIncludedTerm
-    json state "GameState"
-    string stateHash "sha256"
-  }
-  GAME {
-    string gameId PK
-    string phase "LOBBY | NIGHT | DAY | ENDED"
-    int round
-    int seed
-    string hostId FK
-    string winner "nullable"
-  }
-  PLAYER {
-    string playerId PK
-    string gameId FK
-    string name
-    string tokenHash "sha256(token)"
-    string role "WOLF | GUARD | SEER | VILLAGER"
-    bool alive
-    int joinedOffset
-  }
-  ROUND {
-    int round PK
-    string phase PK
-    int startedOffset "offset PhaseStarted"
-    int closedOffset "offset PhaseClosed"
-    int deadlineMs
-    string closeReason "all | timeout"
-  }
-  NIGHT_ACTION {
-    int offset PK
-    string actorId FK
-    string kind "kill | protect | inspect"
-    string targetId FK
-  }
-  NIGHT_RESULT {
-    int offset PK
-    int round FK
-    json deaths "playerId[]"
-    json seerResult "targetId, isWolf"
-  }
-  VOTE {
-    int offset PK
-    string voterId FK
-    string targetId FK
-  }
-  VOTE_TALLY {
-    int offset PK
-    int round FK
-    string hanged "nullable"
-    json counts
-  }
-  PROCESSED_REQUEST {
-    string requestId PK
-    int offset
-    json result "ok | rejected + reason"
-  }
-  CLIENT_SEQ {
-    string clientId PK
-    int maxCommittedSeq
-  }
-  STATS_TX {
-    string txId PK
-    string gameId FK
-    string decision "COMMIT | ABORT"
-  }
-```
+<sub>Nguồn PlantUML: [diagrams/05a-du-lieu-ben.puml](diagrams/05a-du-lieu-ben.puml)</sub>
+
+![View dựng từ log: ván chơi](diagrams/png/05b-view-van-choi.png)
+
+<sub>Nguồn PlantUML: [diagrams/05b-view-van-choi.puml](diagrams/05b-view-van-choi.puml)</sub>
+
+![View dựng từ log: vòng chơi](diagrams/png/05c-view-vong-choi.png)
+
+<sub>Nguồn PlantUML: [diagrams/05c-view-vong-choi.puml](diagrams/05c-view-vong-choi.puml)</sub>
 
 > ROUND, NIGHT_ACTION, VOTE... không phải bảng thật mà là **view** trên log: mỗi bản ghi chính là một
 > `LOG_ENTRY` với `type` tương ứng. Hình trên giúp đọc quan hệ khi viết báo cáo.
@@ -149,14 +48,14 @@ erDiagram
 |---|---|---|---|
 | `NoOp` | GM mới | `{}` | Không đổi state game; commit nó commit luôn entry term cũ |
 | `PlayerJoined` | Node cửa ngõ (forward) | `{playerId, name, tokenHash}` | Thêm player; người đầu tiên là host |
-| `GameStarted` | GM (khi host gửi `start`) | `{seed}` | Chia vai bằng `RoleAssigner.assign(sortedPlayerIds, seed)` |
-| `PhaseStarted` | GM | `{phase, round, deadlineMs}` | Mở pha, xoá `nightActions`/`votes` |
+| `GameStarted` | Node cửa ngõ (forward khi host gửi `start`; seed sinh ở đây, trước khi append) | `{seed, requestedBy}` | Kiểm `requestedBy` là host và đủ người; chia vai bằng `RoleAssigner.assign(sortedPlayerIds, seed)`. Pha **vẫn là `LOBBY`** |
+| `PhaseStarted` | GM (PhaseController) | `{phase, round, deadlineMs}` | Mở pha, xoá `nightActions`/`votes`. Chỉ nhận đêm 1 (sau `GameStarted`), ngày cùng round (sau `NightResolved`) hoặc đêm kế (sau `VoteTallied`); sai thứ tự thì **bỏ qua** (idempotent) |
 | `NightAction` | Client (forward) | `{kind, targetId}` | Ghi đè hành động cũ cùng actor |
 | `CastVote` | Client (forward) | `{targetId}` | Ghi đè phiếu cũ cùng voter |
 | `PhaseClosed` | GM (PhaseController) | `{phase, round, reason}` | Khoá pha; entry hành động sau đó bị `Rejected(PHASE_CLOSED)` |
-| `NightResolved` | GM | `{round, deaths[], seerResult}` | Đánh dấu chết; lần thứ hai cùng round bị bỏ qua |
-| `VoteTallied` | GM | `{round, hanged, counts}` | Đánh dấu chết; lần thứ hai cùng round bị bỏ qua |
-| `GameEnded` | GM | `{winner}` | phase = ENDED; công khai mọi vai |
+| `NightResolved` | GM (PhaseController) | `{round, deaths[], seerResult}` | Đánh dấu chết; lần thứ hai cùng round bị bỏ qua |
+| `VoteTallied` | GM (PhaseController) | `{round, hanged, counts}` | Đánh dấu chết; lần thứ hai cùng round bị bỏ qua |
+| `GameEnded` | GM (PhaseController) | `{winner}` | phase = ENDED; công khai mọi vai |
 | `StatsTxDecision` (Could) | GM | `{txId, decision}` | Ghi quyết định 2PC |
 
 ### Ví dụ một dòng `log.jsonl`
@@ -173,7 +72,18 @@ erDiagram
 
 ## 5.4 Kiểm tra tính nhất quán
 
-- `stateHash = sha256(canonicalJson(GameState))`, với `canonicalJson` sắp key theo thứ tự chữ cái và
-  chuyển `Map` thành mảng đã sắp. Mọi node tại cùng `commitOffset` phải có cùng hash (NFR-CON-04).
+- `stateHash = sha256(canonicalJson(GameState))`, với `canonicalJson` sắp key object theo thứ tự chữ cái
+  và bọc `Map`/`Set` kèm tên kiểu để khôi phục đúng kiểu khi đọc snapshot:
+  `Map` → `{"__type":"Map","entries":[[k,v],…]}` (sắp theo key), `Set` → `{"__type":"Set","values":[…]}`
+  (sắp theo phần tử). Mọi node tại cùng `commitOffset` phải có cùng hash (NFR-CON-04).
+
+  ```json
+  {"players":{"__type":"Map","entries":[["p1",{"alive":true,"name":"An"}]]},"resolvedNightRounds":{"__type":"Set","values":[1]}}
+  ```
+
+- Snapshot: `SnapshotData.state` là **chuỗi** canonical JSON ở trên (core không cần biết kiểu
+  `GameState`), `stateHash = sha256(state)`. Khi khởi động, `GameNode.attach` **từ chối khởi động** nếu
+  `state` không phải chuỗi hoặc hash không khớp: bắt đầu từ state rỗng trong khi core chỉ replay sau
+  `lastIncludedOffset` sẽ làm lệch state mà không ai biết.
 - `apply` **không** được đọc `Date.now()`, `Math.random()`, biến môi trường hay thứ tự duyệt `Map`
   không xác định. Mọi ngẫu nhiên lấy từ `seed`; mọi thời gian lấy từ offset.

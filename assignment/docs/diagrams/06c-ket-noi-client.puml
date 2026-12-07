@@ -1,0 +1,20 @@
+@startuml
+!include style.iuml
+skinparam ranksep 75
+skinparam nodesep 150
+state Connecting : thất bại / thử node (i + 1) mod 5
+state Connected
+state Joined : lệnh / lưu pending, chờ ACK\nsự kiện / lastOffset = offset
+state Waiting
+state Reconnecting : thất bại / thử node tiếp theo
+state Resumed
+[*] --> Connecting
+Connecting --> Connected : socket mở (node i)
+Connected --> Joined : join OK\n(lưu playerId, token)
+Joined -down-> Waiting : waiting /\nACK lỗi tạm thời
+Waiting -up-> Joined : GM mới\nsẵn sàng
+Joined --> Reconnecting : socket đóng /\nping timeout
+Waiting --> Reconnecting : socket đóng
+Reconnecting --> Resumed : resume OK ở node khác
+Resumed --> Joined : gửi lại lệnh pending\n(requestId cũ)
+@enduml

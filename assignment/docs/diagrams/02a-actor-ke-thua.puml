@@ -1,0 +1,12 @@
+@startuml
+!include style.iuml
+actor "Người chơi" as P
+actor "Chủ phòng" as H
+actor "Sói" as W
+actor "Bảo vệ" as G
+actor "Tiên tri" as S
+P <|-- H
+P <|-- W
+P <|-- G
+P <|-- S
+@enduml
