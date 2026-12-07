@@ -3,6 +3,7 @@
  * Chỉ file trong src/bootstrap/ và src/main.ts được `new` các lớp hạ tầng cụ thể
  * (TcpTransport, LogStore, MetaStore, RaftActionLog, ...). Kiểm bởi test/architecture.
  */
+import { LamportClock } from '../clock/lamport';
 import { ClusterConfig } from '../cluster/cluster-config';
 import { ConsensusModule } from '../cluster/consensus';
 import { ElectionTimer } from '../cluster/election-timer';
@@ -14,7 +15,6 @@ import { RaftActionLog } from '../replication/raft-action-log';
 import { ReplicationService } from '../replication/replication.service';
 import { SnapshotStore } from '../replication/snapshot-store';
 import type { ActionLogPort } from '../shared/ports/action-log.port';
-import type { LogicalClock } from '../shared/ports/clock.port';
 import type { FaultInjectorPort } from '../shared/ports/fault-injector.port';
 import type { ForwardPort } from '../shared/ports/forward.port';
 import type { ProcessedLookup, SnapshotPort, StateHashProvider } from '../shared/ports/hooks.port';
@@ -52,30 +52,13 @@ export interface Core {
   stop(): Promise<void>;
 }
 
-function createLamportClock(): LogicalClock {
-  let time = 0;
-  return {
-    tick(): number {
-      time += 1;
-      return time;
-    },
-    onReceive(remote: number): number {
-      time = Math.max(time, remote) + 1;
-      return time;
-    },
-    now(): number {
-      return time;
-    },
-  };
-}
-
 /**
  * Loads configuration and durable stores, wires the Raft cluster core over TCP,
  * and starts transport, replication, and consensus modules.
  */
 export async function startCore(deps: CoreDeps): Promise<Core> {
   const config = await ClusterConfig.fromFile(deps.configPath, deps.nodeId);
-  const clock = createLamportClock();
+  const clock = new LamportClock();
 
   const meta = new MetaStore(deps.dataDir);
   const log = new LogStore(deps.dataDir);

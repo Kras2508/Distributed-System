@@ -83,9 +83,9 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
       nodes: [1, 2, 3].map((id, idx) => ({
         id,
         host: '127.0.0.1',
-        wsPort: 0,
+        wsPort: 3001 + idx,
         rpcPort: ports[idx],
-        adminPort: 0,
+        adminPort: 5001 + idx,
       })),
     };
     const configPath = path.join(rootDir, 'cluster.json');
