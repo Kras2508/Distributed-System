@@ -20,16 +20,30 @@ interface Envelope<P = unknown> {
   term: number;        // term của người gửi — fencing token
   lamport: number;     // Lamport clock người gửi (sau tick)
   senderId: number;    // nodeId
-  requestId: string;   // `${senderId}-${counter}`, dùng ghép reply
+  requestId: string;   // `${senderId}-${incarnation}-${seq}`, dùng ghép reply (xem dưới)
   replyTo?: string;    // requestId của request (chỉ có ở reply)
   vclock?: number[];   // (Could) vector clock
   payload: P;
 }
 ```
 
+**`requestId` của RPC giữa node** có dạng `${senderId}-${incarnation}-${seq}`:
+`incarnation` là thời điểm tiến trình khởi động (base 36), `seq` tăng dần trong một lần chạy. Nhờ có `incarnation`,
+một reply muộn gửi cho lần chạy **trước** của node (trước khi restart) không khớp nhầm với request mới có cùng `seq`.
+`requestId` của **lệnh client** (Forward, `ProposedEntry.requestId`) là chuyện khác: client tự đặt và giữ nguyên
+khi retry, GM dedup theo nó (docs/05).
+
 **Quy tắc term (FR-M3-05), áp dụng ở RpcServer trước khi gọi handler:**
-- `env.term < currentTerm` → trả reply `{success/granted: false, term: currentTerm}` ngay.
-- `env.term > currentTerm` → `currentTerm = env.term; votedFor = null; fsync; role = Backup`, rồi xử lý tiếp.
+- Chỉ các message mang quyết định gắn với term mới bị **fence**: `RequestVote`, `AppendEntries`, `StatsPrepare`,
+  `StatsDecision`. Nếu `env.term < currentTerm` thì handler không chạy. RequestVote/AppendEntries nhận ngay reply
+  `{granted/success: false, term: currentTerm}`; Stats* từ GM cũ thì bị bỏ, không reply.
+- `Forward` và `WhoIsGM` **không** bị fence: chúng không mang quyết định theo term, và node có term cũ vẫn phải
+  forward được lệnh và hỏi được GM. GM tự kiểm vai trò của mình khi `propose` (ADR-18).
+- `env.term > currentTerm` (ở **mọi** loại message, kể cả reply, reply muộn và reply của `notify`) →
+  `currentTerm = env.term; votedFor = null; fsync; role = Backup`, rồi mới xử lý tiếp. RequestVote/AppendEntries được
+  quyết định trong cùng một bước khoá term, nên term ghi trong reply là term lúc quyết định.
+- Request thuộc loại chưa `register` handler thì bị bỏ ngay, trước cả bước Lamport và term. Giả định: `startCore`
+  đăng ký đủ handler cho mọi loại request trên mọi node.
 
 ### Message giữa node
 
