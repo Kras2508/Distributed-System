@@ -1,12 +1,8 @@
 import type { LogicalClock } from '../shared/ports/clock.port';
 import type { TransportPort } from '../shared/ports/transport.port';
-import type {
-  AppendEntriesReply,
-  Envelope,
-  MessageType,
-  NodeId,
-  RequestVoteReply,
-} from '../shared/types/envelope';
+import type { Envelope, MessageType, NodeId } from '../shared/types/envelope';
+
+export { RpcServer, type RpcServerOptions, type TermGuard } from './rpc-server';
 
 /** Error thrown when an RPC call does not receive a reply before its timeout expires. */
 export class RpcTimeoutError extends Error {
@@ -22,12 +18,6 @@ export class RpcTimeoutError extends Error {
 }
 
 export { RpcTimeoutError as RpcTimeout };
-
-/** Term state contract enforced by RpcServer before dispatching incoming requests. */
-export interface TermGuard {
-  currentTerm(): number;
-  onHigherTerm(term: number): Promise<void> | void;
-}
 
 /** Timer scheduler abstraction so tests can inject custom timers or use Jest fake timers. */
 export interface RpcScheduler {
@@ -45,35 +35,11 @@ export interface RpcClientOptions {
   scheduler?: RpcScheduler;
 }
 
-/** Construction options for RpcServer. */
-export interface RpcServerOptions {
-  selfId: NodeId;
-  transport: TransportPort;
-  clock: LogicalClock;
-  termGuard: TermGuard;
-}
-
 interface PendingCall {
   resolve: (env: Envelope<never>) => void;
   reject: (err: unknown) => void;
   timer: unknown;
 }
-
-type RpcHandler = (from: NodeId, env: Envelope<never>) => Promise<unknown> | unknown;
-
-const REPLY_TYPE_MAP: Partial<Record<MessageType, MessageType>> = {
-  RequestVote: 'RequestVoteReply',
-  AppendEntries: 'AppendEntriesReply',
-  Forward: 'ForwardReply',
-  WhoIsGM: 'WhoIsGMReply',
-  StatsPrepare: 'StatsPrepareReply',
-  StatsDecision: 'StatsDecisionReply',
-};
-
-const TERM_FENCED_REJECTIONS: Partial<Record<MessageType, () => unknown>> = {
-  RequestVote: (): RequestVoteReply => ({ granted: false }),
-  AppendEntries: (): AppendEntriesReply => ({ success: false, lastOffset: 0 }),
-};
 
 /**
  * Request/reply RPC client layered over a one-way TransportPort.
@@ -182,13 +148,14 @@ export class RpcClient {
     if (env.replyTo === undefined) {
       return;
     }
+    // Every received message is a Lamport receive event, even a late or unknown reply whose payload is dropped.
+    this.clock.onReceive(env.lamport);
     const entry = this.pending.get(env.replyTo);
     if (!entry) {
       return;
     }
     this.pending.delete(env.replyTo);
     this.scheduler.clearTimeout(entry.timer);
-    this.clock.onReceive(env.lamport);
 
     try {
       if (env.term > this.getTerm() && this.onHigherTerm) {
@@ -198,79 +165,5 @@ export class RpcClient {
     } catch (err) {
       entry.reject(err);
     }
-  }
-}
-
-/**
- * RPC server dispatcher that validates incoming request terms (FR-M3-05),
- * advances the logical clock, invokes registered handlers, and sends replies.
- */
-export class RpcServer {
-  private readonly selfId: NodeId;
-  private readonly transport: TransportPort;
-  private readonly clock: LogicalClock;
-  private readonly termGuard: TermGuard;
-  private readonly handlers = new Map<MessageType, RpcHandler>();
-  private seq = 0;
-
-  constructor(options: RpcServerOptions) {
-    this.selfId = options.selfId;
-    this.transport = options.transport;
-    this.clock = options.clock;
-    this.termGuard = options.termGuard;
-
-    this.transport.onMessage((from, env) => {
-      void this.handleRequest(from, env);
-    });
-  }
-
-  /** Registers a handler for a request MessageType. */
-  register<TReq, TRes>(
-    type: MessageType,
-    handler: (from: NodeId, env: Envelope<TReq>) => Promise<TRes> | TRes,
-  ): void {
-    if (!REPLY_TYPE_MAP[type]) {
-      throw new Error(`Unsupported RPC request type: ${type}`);
-    }
-    this.handlers.set(type, handler as RpcHandler);
-  }
-
-  private async handleRequest(from: NodeId, env: Envelope): Promise<void> {
-    if (env.replyTo !== undefined) {
-      return;
-    }
-    const handler = this.handlers.get(env.type);
-    const replyType = REPLY_TYPE_MAP[env.type];
-    if (!handler || !replyType) {
-      return;
-    }
-
-    this.clock.onReceive(env.lamport);
-
-    const currentTerm = this.termGuard.currentTerm();
-    const rejectPayload = TERM_FENCED_REJECTIONS[env.type];
-    if (env.term < currentTerm && rejectPayload) {
-      this.sendReply(from, replyType, env.requestId, rejectPayload());
-      return;
-    }
-    if (env.term > currentTerm) {
-      await this.termGuard.onHigherTerm(env.term);
-    }
-
-    const result = await handler(from, env as Envelope<never>);
-    this.sendReply(from, replyType, env.requestId, result);
-  }
-
-  private sendReply(to: NodeId, type: MessageType, replyTo: string, payload: unknown): void {
-    const reply: Envelope = {
-      type,
-      term: this.termGuard.currentTerm(),
-      lamport: this.clock.tick(),
-      senderId: this.selfId,
-      requestId: `${this.selfId}-${++this.seq}`,
-      replyTo,
-      payload,
-    };
-    this.transport.send(to, reply);
   }
 }

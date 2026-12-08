@@ -10,15 +10,11 @@ import type {
   RequestVoteReply,
   WhoIsGMReply,
 } from '../../../src/shared/types/envelope';
+import { NotLeaderError } from '../../../src/shared/ports/action-log.port';
 import { FaultInjector } from '../../../src/transport/fault-injector';
 import { InMemoryNetwork, InMemoryTransport } from '../../../src/transport/in-memory-transport';
-import {
-  RpcClient,
-  RpcServer,
-  RpcTimeout,
-  RpcTimeoutError,
-  type TermGuard,
-} from '../../../src/transport/rpc';
+import { RpcClient, RpcServer as RpcServerReexport, RpcTimeout, RpcTimeoutError } from '../../../src/transport/rpc';
+import { RpcServer, type TermGuard } from '../../../src/transport/rpc-server';
 import { ElectionStub, ForwardStub, ReplicationStub } from '../../../src/transport/stubs';
 
 function createFakeClock(initial = 0): LogicalClock & { ticks: number; receives: number[] } {
@@ -73,6 +69,7 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
       clockInitial?: number;
       onClientHigherTerm?: (term: number) => Promise<void> | void;
       onServerHigherTerm?: (term: number) => Promise<void> | void;
+      onHandlerError?: (err: unknown, env: Envelope) => void;
       faultInjector?: FaultInjector;
     },
   ): Promise<{
@@ -113,6 +110,7 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
       transport,
       clock,
       termGuard,
+      onHandlerError: options?.onHandlerError,
     });
 
     return {
@@ -162,7 +160,7 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
     expect(n2.clock.receives).toEqual([1, 2]);
   });
 
-  it('UT-M1-02 rejects with RpcTimeoutError on expiry and silently ignores late or unknown replies', async () => {
+  it('UT-M1-02 rejects with RpcTimeoutError on expiry and drops late or unknown replies after a Lamport receive', async () => {
     const fi2 = new FaultInjector({ selfId: 2, seed: 1 });
     const n1 = await createNode(1, { term: 2 });
     const n2 = await createNode(2, { term: 2, faultInjector: fi2 });
@@ -180,11 +178,14 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
     await jest.advanceTimersByTimeAsync(50);
     await assertion;
     expect(RpcTimeout).toBe(RpcTimeoutError);
+    expect(RpcServerReexport).toBe(RpcServer);
 
-    // Now let the late reply arrive; should not throw or affect clock
+    // The late reply arrives: nothing resolves or throws, but it still counts as a Lamport receive.
     const clockBeforeLate = n1.clock.now();
+    const receivesBeforeLate = n1.clock.receives.length;
     await jest.advanceTimersByTimeAsync(500);
-    expect(n1.clock.now()).toBe(clockBeforeLate);
+    expect(n1.clock.receives).toHaveLength(receivesBeforeLate + 1);
+    expect(n1.clock.now()).toBe(Math.max(clockBeforeLate, n1.clock.receives[receivesBeforeLate]) + 1);
 
     // Unknown replyTo is also silently ignored
     n2.transport.send(1, {
@@ -196,8 +197,9 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
       replyTo: '1-does-not-exist',
       payload: { leaderId: 2, term: 2 },
     });
-    await jest.advanceTimersByTimeAsync(10);
-    expect(n1.clock.now()).toBe(clockBeforeLate);
+    await jest.advanceTimersByTimeAsync(300); // node 2 still sends with a 200 ms delay
+    expect(n1.clock.receives[n1.clock.receives.length - 1]).toBe(99);
+    expect(n1.clock.now()).toBe(100);
   });
 
   it('UT-M1-02 client awaits onHigherTerm when reply carries higher term and close rejects in-flight calls', async () => {
@@ -350,6 +352,127 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
     );
     n1.client.notify(2, 'StatsPrepare', { txId: 'tx-1' });
     await jest.advanceTimersByTimeAsync(10);
+  });
+
+  it('UT-M1-02 RpcServer answers a throwing handler instead of leaking the rejection', async () => {
+    const errors: string[] = [];
+    let failTermStep = false;
+    const n1 = await createNode(1, { term: 3 });
+    const n2 = await createNode(2, {
+      term: 3,
+      onHandlerError: (err, env) => errors.push(`${env.type}:${(err as Error).message}`),
+      onServerHigherTerm: () => {
+        if (failTermStep) throw new Error('fsync failed');
+      },
+    });
+    let forwardError: unknown = new NotLeaderError(5, 'NOT_LEADER');
+    n2.server.register<ForwardArgs, ForwardReply>('Forward', () => {
+      throw forwardError;
+    });
+    n2.server.register<RequestVoteArgs, RequestVoteReply>('RequestVote', async () => {
+      throw new Error('vote store down');
+    });
+    n2.server.register<AppendEntriesArgs, AppendEntriesReply>('AppendEntries', () => {
+      throw new Error('log store down');
+    });
+    const cmd: ForwardArgs = { type: 'NoOp', requestId: 'req-1', payload: {} };
+    const settle = async <T>(p: Promise<T>): Promise<T> => {
+      await jest.advanceTimersByTimeAsync(10);
+      return p;
+    };
+
+    // A Forward hitting a node that just lost GM learns NOT_LEADER and the known leader, not a timeout.
+    const notLeader = await settle(n1.client.call<ForwardArgs, ForwardReply>(2, 'Forward', cmd, 500));
+    expect(notLeader.payload).toEqual({ ok: false, reason: 'NOT_LEADER', leaderId: 5 });
+    forwardError = new NotLeaderError(null, 'NOT_READY');
+    const notReady = await settle(n1.client.call<ForwardArgs, ForwardReply>(2, 'Forward', cmd, 500));
+    expect(notReady.payload).toEqual({ ok: false, reason: 'NOT_READY', leaderId: null });
+    forwardError = new Error('bad command');
+    const rejected = await settle(n1.client.call<ForwardArgs, ForwardReply>(2, 'Forward', cmd, 500));
+    expect(rejected.payload).toEqual({ ok: false, reason: 'REJECTED:bad command' });
+
+    // A failing vote handler refuses the vote; a failing AppendEntries gets no reply (like a lost message).
+    const rv = await settle(
+      n1.client.call<RequestVoteArgs, RequestVoteReply>(2, 'RequestVote', { candidateId: 1, lastLogTerm: 3, lastLogOffset: 0 }, 500),
+    );
+    expect(rv.payload).toEqual({ granted: false });
+    const ae = n1.client.call<AppendEntriesArgs, AppendEntriesReply>(
+      2,
+      'AppendEntries',
+      { leaderId: 1, prevTerm: 0, prevOffset: 0, entries: [], commitOffset: 0 },
+      50,
+    );
+    const aeTimeout = expect(ae).rejects.toThrow(RpcTimeoutError);
+    await jest.advanceTimersByTimeAsync(60);
+    await aeTimeout;
+
+    // A failing term step (onHigherTerm) is handled the same way and does not block later requests.
+    failTermStep = true;
+    n1.setTerm(9);
+    const rvHigher = await settle(
+      n1.client.call<RequestVoteArgs, RequestVoteReply>(2, 'RequestVote', { candidateId: 1, lastLogTerm: 3, lastLogOffset: 0 }, 500),
+    );
+    expect(rvHigher.payload).toEqual({ granted: false });
+    failTermStep = false;
+    forwardError = new NotLeaderError(2, 'NOT_LEADER');
+    const after = await settle(n1.client.call<ForwardArgs, ForwardReply>(2, 'Forward', cmd, 500));
+    expect(after.payload).toEqual({ ok: false, reason: 'NOT_LEADER', leaderId: 2 });
+
+    expect(errors).toEqual([
+      'Forward:NOT_LEADER',
+      'Forward:NOT_READY',
+      'Forward:bad command',
+      'RequestVote:vote store down',
+      'AppendEntries:log store down',
+      'RequestVote:fsync failed',
+      'Forward:NOT_LEADER',
+    ]);
+  });
+
+  it('UT-M1-02 RpcServer checks terms one request at a time so concurrent higher-term votes cannot double-grant', async () => {
+    const raises: number[] = [];
+    let votedFor: NodeId | null = 9;
+    const n2 = await createNode(2, {
+      term: 5,
+      // Slow persistence: the new term becomes visible only 5 ms later (like an fsync), so the second
+      // RequestVote arrives while the first is still raising the term.
+      onServerHigherTerm: async (newTerm) => {
+        raises.push(newTerm);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        votedFor = null;
+      },
+    });
+    n2.server.register<RequestVoteArgs, RequestVoteReply>('RequestVote', (_from, env) => {
+      if (votedFor === null || votedFor === env.payload.candidateId) {
+        votedFor = env.payload.candidateId;
+        return { granted: true };
+      }
+      return { granted: false };
+    });
+    const c1 = await createNode(1, { term: 6 });
+    const c3 = await createNode(3, { term: 6 });
+    const ask = (c: typeof c1, id: NodeId) =>
+      c.client.call<RequestVoteArgs, RequestVoteReply>(2, 'RequestVote', { candidateId: id, lastLogTerm: 5, lastLogOffset: 9 }, 500);
+
+    const both = Promise.all([ask(c1, 1), ask(c3, 3)]);
+    await jest.advanceTimersByTimeAsync(30);
+    const [r1, r3] = await both;
+
+    expect(raises).toEqual([6]);
+    expect([r1.payload.granted, r3.payload.granted]).toEqual([true, false]);
+    expect(votedFor).toBe(1);
+    expect(n2.getTerm()).toBe(6);
+
+    // A newer term followed by an older one: the older request sees the newer term and never rewinds it.
+    c1.setTerm(8);
+    c3.setTerm(7);
+    const mixed = Promise.all([ask(c1, 1), ask(c3, 3)]);
+    await jest.advanceTimersByTimeAsync(30);
+    const [m1, m3] = await mixed;
+    expect(raises).toEqual([6, 8]);
+    expect(n2.getTerm()).toBe(8);
+    expect(m1.payload.granted).toBe(true);
+    expect(m3.term).toBe(8);
   });
 
   it('UT-M1-02 ElectionStub and ReplicationStub return typed term and reply', async () => {
