@@ -24,6 +24,12 @@ export interface RpcServerOptions {
   onHandlerError?: (err: unknown, env: Envelope) => void;
 }
 
+/** A reply payload stamped with the term at which it was decided. */
+interface TermedPayload {
+  term: number;
+  payload: unknown;
+}
+
 type RpcHandler = (from: NodeId, env: Envelope<never>) => Promise<unknown> | unknown;
 
 export const REPLY_TYPE_MAP: Partial<Record<MessageType, MessageType>> = {
@@ -41,16 +47,16 @@ const TERM_FENCED_REJECTIONS: Partial<Record<MessageType, () => unknown>> = {
 };
 
 /**
- * Replies sent when a handler (or the term step before it) throws. A refused vote is always safe, and
- * a Forward caller must learn NOT_LEADER/NOT_READY (with the known leader) to retry at the new GM.
- * Other types get no reply: to the caller that is the same as a lost message (timeout, then retry).
+ * Replies sent when a handler (or the term step before it) throws; `undefined` means no reply, which the
+ * caller sees as a lost message (TIMEOUT, then retry with the same requestId, deduplicated by the GM).
+ * A refused vote is always safe. A Forward caller learns NOT_LEADER/NOT_READY (with the known leader)
+ * to retry at the new GM; any other failure may have happened after the entry was appended, so it is
+ * not reported as a final REJECTED.
  */
 const FAILURE_REPLIES: Partial<Record<MessageType, (err: unknown) => unknown>> = {
   RequestVote: (): RequestVoteReply => ({ granted: false }),
-  Forward: (err): ForwardReply =>
-    err instanceof NotLeaderError
-      ? { ok: false, reason: err.reason, leaderId: err.leaderId }
-      : { ok: false, reason: `REJECTED:${err instanceof Error ? err.message : String(err)}` },
+  Forward: (err): ForwardReply | undefined =>
+    err instanceof NotLeaderError ? { ok: false, reason: err.reason, leaderId: err.leaderId } : undefined,
 };
 
 /**
@@ -102,46 +108,50 @@ export class RpcServer {
 
     this.clock.onReceive(env.lamport);
 
-    let result: unknown;
+    let reply: TermedPayload | null;
     try {
-      const admitted = await this.applyTermRules(from, env, replyType);
-      if (!admitted) return;
-      result = await handler(from, env as Envelope<never>);
+      reply = await this.termGate.run(() => this.fencedStep(handler, from, env));
+      if (reply === null) reply = await this.invoke(handler, from, env);
     } catch (err) {
       this.onHandlerError?.(err, env);
-      const failure = FAILURE_REPLIES[env.type];
-      if (!failure) return;
-      result = failure(err);
+      const payload = FAILURE_REPLIES[env.type]?.(err);
+      if (payload === undefined) return;
+      reply = { term: this.termGate.currentTerm(), payload };
     }
-    this.sendReply(from, replyType, env.requestId, result);
+    this.sendReply(from, replyType, env.requestId, reply);
   }
 
   /**
-   * Rejects stale fenced requests and raises the term for newer ones, as one step of the TermGate
-   * queue: a request compares against the term left by every earlier request and reply.
+   * One TermGate step: rejects a stale fenced request or raises the term for a newer one. A fenced
+   * request (RequestVote, AppendEntries) is also decided inside the step, so the term in its reply is
+   * the term of the decision: no other request or reply can change the term in between. Fenced
+   * handlers therefore must not wait on RPC replies (those raise terms through the same gate).
+   * Returns null for an admitted non-fenced request, which runs outside the gate.
    */
-  private applyTermRules(from: NodeId, env: Envelope, replyType: MessageType): Promise<boolean> {
-    return this.termGate.run(async () => {
-      const rejectPayload = TERM_FENCED_REJECTIONS[env.type];
-      if (env.term < this.termGate.currentTerm() && rejectPayload) {
-        this.sendReply(from, replyType, env.requestId, rejectPayload());
-        return false;
-      }
-      await this.termGate.raiseNow(env.term);
-      return true;
-    });
+  private async fencedStep(handler: RpcHandler, from: NodeId, env: Envelope): Promise<TermedPayload | null> {
+    const rejectPayload = TERM_FENCED_REJECTIONS[env.type];
+    if (env.term < this.termGate.currentTerm() && rejectPayload) {
+      return { term: this.termGate.currentTerm(), payload: rejectPayload() };
+    }
+    await this.termGate.raiseNow(env.term);
+    return rejectPayload ? this.invoke(handler, from, env) : null;
   }
 
-  private sendReply(to: NodeId, type: MessageType, replyTo: string, payload: unknown): void {
-    const reply: Envelope = {
+  private async invoke(handler: RpcHandler, from: NodeId, env: Envelope): Promise<TermedPayload> {
+    const payload = await handler(from, env as Envelope<never>);
+    return { term: this.termGate.currentTerm(), payload };
+  }
+
+  private sendReply(to: NodeId, type: MessageType, replyTo: string, reply: TermedPayload): void {
+    const envelope: Envelope = {
       type,
-      term: this.termGate.currentTerm(),
+      term: reply.term,
       lamport: this.clock.tick(),
       senderId: this.selfId,
       requestId: `${this.selfId}-${++this.seq}`,
       replyTo,
-      payload,
+      payload: reply.payload,
     };
-    this.transport.send(to, reply);
+    this.transport.send(to, envelope);
   }
 }

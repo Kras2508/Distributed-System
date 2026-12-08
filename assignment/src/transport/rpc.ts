@@ -34,8 +34,8 @@ export interface RpcClientOptions {
   transport: TransportPort;
   clock: LogicalClock;
   getTerm: () => number;
-  /** The gate shared with this node's RpcServer; a reply with a higher term raises the term through it. */
-  termGate?: TermGate;
+  /** The gate shared with this node's RpcServer; a reply with a higher term raises the term through it (FR-M3-05). */
+  termGate: TermGate;
   scheduler?: RpcScheduler;
   /** Distinguishes this client's requestIds from an earlier run's (default: start time, base 36). */
   incarnation?: string;
@@ -58,7 +58,7 @@ export class RpcClient {
   private readonly transport: TransportPort;
   private readonly clock: LogicalClock;
   private readonly getTerm: () => number;
-  private readonly termGate?: TermGate;
+  private readonly termGate: TermGate;
   private readonly incarnation: string;
   private readonly scheduler: RpcScheduler;
   private readonly pending = new Map<string, PendingCall>();
@@ -175,7 +175,7 @@ export class RpcClient {
     this.scheduler.clearTimeout(entry.timer);
 
     try {
-      if (env.term > this.getTerm() && this.termGate) {
+      if (env.term > this.getTerm()) {
         await this.termGate.onHigherTerm(env.term);
       }
       entry.resolve(env as Envelope<never>);

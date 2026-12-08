@@ -393,9 +393,13 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
     forwardError = new NotLeaderError(null, 'NOT_READY');
     const notReady = await settle(n1.client.call<ForwardArgs, ForwardReply>(2, 'Forward', cmd, 500));
     expect(notReady.payload).toEqual({ ok: false, reason: 'NOT_READY', leaderId: null });
-    forwardError = new Error('bad command');
-    const rejected = await settle(n1.client.call<ForwardArgs, ForwardReply>(2, 'Forward', cmd, 500));
-    expect(rejected.payload).toEqual({ ok: false, reason: 'REJECTED:bad command' });
+    // Any other Forward failure may come after the entry was appended: no final REJECTED, the caller
+    // times out and retries with the same requestId (deduplicated by the GM).
+    forwardError = new Error('disk full');
+    const unknown = n1.client.call<ForwardArgs, ForwardReply>(2, 'Forward', cmd, 50);
+    const unknownTimeout = expect(unknown).rejects.toThrow(RpcTimeoutError);
+    await jest.advanceTimersByTimeAsync(60);
+    await unknownTimeout;
 
     // A failing vote handler refuses the vote; a failing AppendEntries gets no reply (like a lost message).
     const rv = await settle(
@@ -427,7 +431,7 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
     expect(errors).toEqual([
       'Forward:NOT_LEADER',
       'Forward:NOT_READY',
-      'Forward:bad command',
+      'Forward:disk full',
       'RequestVote:vote store down',
       'AppendEntries:log store down',
       'RequestVote:fsync failed',
@@ -479,6 +483,32 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
     expect(n2.getTerm()).toBe(8);
     expect(m1.payload.granted).toBe(true);
     expect(m3.term).toBe(8);
+  });
+
+  it('UT-M1-02 a vote reply carries the term the vote was decided in, even if a higher term arrives meanwhile', async () => {
+    const decided: string[] = [];
+    const n2 = await createNode(2, { term: 6 });
+    // The vote handler persists votedFor (10 ms, like an fsync) before answering.
+    n2.server.register<RequestVoteArgs, RequestVoteReply>('RequestVote', async (_from, env) => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      decided.push(`${env.payload.candidateId}@${n2.getTerm()}`);
+      return { granted: true };
+    });
+    const c1 = await createNode(1, { term: 6 });
+    const c3 = await createNode(3, { term: 7 });
+    const ask = (c: typeof c1, id: NodeId) =>
+      c.client.call<RequestVoteArgs, RequestVoteReply>(2, 'RequestVote', { candidateId: id, lastLogTerm: 0, lastLogOffset: 0 }, 500);
+
+    const first = ask(c1, 1);
+    await jest.advanceTimersByTimeAsync(2); // c1's vote is being persisted when c3's term-7 request lands
+    const second = ask(c3, 3);
+    await jest.advanceTimersByTimeAsync(50);
+
+    // c1's vote was decided at term 6 and says so; it is not passed off as a term-7 vote.
+    expect(decided).toEqual(['1@6', '3@7']);
+    expect((await first).term).toBe(6);
+    expect((await second).term).toBe(7);
+    expect(c1.getTerm()).toBe(6);
   });
 
   it('UT-M1-02 client and server raise the term through one TermGate, so overlapping raises never rewind it', async () => {
