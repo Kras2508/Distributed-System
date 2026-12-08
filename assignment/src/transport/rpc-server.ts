@@ -9,22 +9,16 @@ import type {
   NodeId,
   RequestVoteReply,
 } from '../shared/types/envelope';
+import { TermGate, type TermGuard } from './term-gate';
 
-/**
- * Term state contract enforced by RpcServer before dispatching incoming requests.
- * `onHigherTerm(t)` must persist `t` (votedFor cleared) and step down; RpcServer only calls it with
- * `t > currentTerm()` and never runs two term checks at once, so it cannot rewind the term.
- */
-export interface TermGuard {
-  currentTerm(): number;
-  onHigherTerm(term: number): Promise<void> | void;
-}
+export type { TermGuard } from './term-gate';
 
 /** Construction options for RpcServer. */
 export interface RpcServerOptions {
   selfId: NodeId;
   transport: TransportPort;
   clock: LogicalClock;
+  /** Pass the TermGate shared with this node's RpcClient; a plain TermGuard gets a gate of its own. */
   termGuard: TermGuard;
   /** Observes a handler or onHigherTerm failure (for logging); the request still gets a reply where one is defined. */
   onHandlerError?: (err: unknown, env: Envelope) => void;
@@ -32,7 +26,7 @@ export interface RpcServerOptions {
 
 type RpcHandler = (from: NodeId, env: Envelope<never>) => Promise<unknown> | unknown;
 
-const REPLY_TYPE_MAP: Partial<Record<MessageType, MessageType>> = {
+export const REPLY_TYPE_MAP: Partial<Record<MessageType, MessageType>> = {
   RequestVote: 'RequestVoteReply',
   AppendEntries: 'AppendEntriesReply',
   Forward: 'ForwardReply',
@@ -67,18 +61,16 @@ export class RpcServer {
   private readonly selfId: NodeId;
   private readonly transport: TransportPort;
   private readonly clock: LogicalClock;
-  private readonly termGuard: TermGuard;
+  private readonly termGate: TermGate;
   private readonly onHandlerError?: (err: unknown, env: Envelope) => void;
   private readonly handlers = new Map<MessageType, RpcHandler>();
   private seq = 0;
-  /** Tail of the term-check queue: requests compare and raise the term one at a time, in arrival order. */
-  private termStep: Promise<void> = Promise.resolve();
 
   constructor(options: RpcServerOptions) {
     this.selfId = options.selfId;
     this.transport = options.transport;
     this.clock = options.clock;
-    this.termGuard = options.termGuard;
+    this.termGate = TermGate.of(options.termGuard);
     this.onHandlerError = options.onHandlerError;
 
     this.transport.onMessage((from, env) => {
@@ -125,33 +117,25 @@ export class RpcServer {
   }
 
   /**
-   * Rejects stale fenced requests and raises the term for newer ones. Queued, so a request compares
-   * against the term left by every earlier one: two concurrent term-6 RequestVotes raise the term once.
+   * Rejects stale fenced requests and raises the term for newer ones, as one step of the TermGate
+   * queue: a request compares against the term left by every earlier request and reply.
    */
   private applyTermRules(from: NodeId, env: Envelope, replyType: MessageType): Promise<boolean> {
-    const step = this.termStep.then(async () => {
-      const currentTerm = this.termGuard.currentTerm();
+    return this.termGate.run(async () => {
       const rejectPayload = TERM_FENCED_REJECTIONS[env.type];
-      if (env.term < currentTerm && rejectPayload) {
+      if (env.term < this.termGate.currentTerm() && rejectPayload) {
         this.sendReply(from, replyType, env.requestId, rejectPayload());
         return false;
       }
-      if (env.term > currentTerm) {
-        await this.termGuard.onHigherTerm(env.term);
-      }
+      await this.termGate.raiseNow(env.term);
       return true;
     });
-    this.termStep = step.then(
-      () => undefined,
-      () => undefined,
-    );
-    return step;
   }
 
   private sendReply(to: NodeId, type: MessageType, replyTo: string, payload: unknown): void {
     const reply: Envelope = {
       type,
-      term: this.termGuard.currentTerm(),
+      term: this.termGate.currentTerm(),
       lamport: this.clock.tick(),
       senderId: this.selfId,
       requestId: `${this.selfId}-${++this.seq}`,

@@ -15,6 +15,7 @@ import { FaultInjector } from '../../../src/transport/fault-injector';
 import { InMemoryNetwork, InMemoryTransport } from '../../../src/transport/in-memory-transport';
 import { RpcClient, RpcServer as RpcServerReexport, RpcTimeout, RpcTimeoutError } from '../../../src/transport/rpc';
 import { RpcServer, type TermGuard } from '../../../src/transport/rpc-server';
+import { TermGate } from '../../../src/transport/term-gate';
 import { ElectionStub, ForwardStub, ReplicationStub } from '../../../src/transport/stubs';
 
 function createFakeClock(initial = 0): LogicalClock & { ticks: number; receives: number[] } {
@@ -67,8 +68,8 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
     options?: {
       term?: number;
       clockInitial?: number;
-      onClientHigherTerm?: (term: number) => Promise<void> | void;
-      onServerHigherTerm?: (term: number) => Promise<void> | void;
+      /** Runs inside the node's term raise (client replies and server requests alike), before the term is set. */
+      onRaiseTerm?: (term: number) => Promise<void> | void;
       onHandlerError?: (err: unknown, env: Envelope) => void;
       faultInjector?: FaultInjector;
     },
@@ -79,37 +80,42 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
     server: RpcServer;
     setTerm: (t: number) => void;
     getTerm: () => number;
+    termHistory: number[];
   }> {
     let term = options?.term ?? 1;
+    const termHistory: number[] = [term];
     const clock = createFakeClock(options?.clockInitial ?? 0);
     const transport = new InMemoryTransport(id, network, options?.faultInjector);
     await transport.start();
     transports.push(transport);
+
+    const termGuard: TermGuard = {
+      currentTerm: () => term,
+      onHigherTerm: async (newTerm: number) => {
+        if (options?.onRaiseTerm) {
+          await options.onRaiseTerm(newTerm);
+        }
+        term = newTerm;
+        termHistory.push(newTerm);
+      },
+    };
+    const termGate = new TermGate(termGuard);
 
     const client = new RpcClient({
       selfId: id,
       transport,
       clock,
       getTerm: () => term,
-      onHigherTerm: options?.onClientHigherTerm,
+      termGate,
+      incarnation: 'a',
     });
     clients.push(client);
-
-    const termGuard: TermGuard = {
-      currentTerm: () => term,
-      onHigherTerm: async (newTerm: number) => {
-        if (options?.onServerHigherTerm) {
-          await options.onServerHigherTerm(newTerm);
-        }
-        term = newTerm;
-      },
-    };
 
     const server = new RpcServer({
       selfId: id,
       transport,
       clock,
-      termGuard,
+      termGuard: termGate,
       onHandlerError: options?.onHandlerError,
     });
 
@@ -122,6 +128,7 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
         term = t;
       },
       getTerm: () => term,
+      termHistory,
     };
   }
 
@@ -146,14 +153,14 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
     await jest.advanceTimersByTimeAsync(20);
     const res2 = await p2;
     expect(res2.payload).toEqual({ echo: 2 });
-    expect(res2.replyTo).toBe('1-2');
+    expect(res2.replyTo).toBe('1-a-2');
 
     await jest.advanceTimersByTimeAsync(100);
     const res1 = await p1;
     expect(res1.payload).toEqual({ echo: 1 });
-    expect(res1.replyTo).toBe('1-1');
+    expect(res1.replyTo).toBe('1-a-1');
 
-    expect(seenRequestIds).toEqual(['1-1', '1-2']);
+    expect(seenRequestIds).toEqual(['1-a-1', '1-a-2']);
     expect(n1.clock.ticks).toBe(2);
     expect(n1.clock.receives).toHaveLength(2);
     expect(n1.clock.now()).toBeGreaterThan(10);
@@ -202,14 +209,13 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
     expect(n1.clock.now()).toBe(100);
   });
 
-  it('UT-M1-02 client awaits onHigherTerm when reply carries higher term and close rejects in-flight calls', async () => {
+  it('UT-M1-02 client raises the term through the TermGate before resolving a higher-term reply, and close rejects in-flight calls', async () => {
     const events: string[] = [];
     const n1 = await createNode(1, {
       term: 2,
-      onClientHigherTerm: async (newTerm) => {
+      onRaiseTerm: async (newTerm) => {
         await Promise.resolve();
         events.push(`client-term:${newTerm}`);
-        n1.setTerm(newTerm);
       },
     });
     const n2 = await createNode(2, { term: 5 });
@@ -297,7 +303,7 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
     const n1 = await createNode(1, { term: 1 });
     const n2 = await createNode(2, {
       term: 4,
-      onServerHigherTerm: async (newTerm) => {
+      onRaiseTerm: async (newTerm) => {
         await Promise.resolve();
         order.push(`onHigherTerm:${newTerm}`);
       },
@@ -361,7 +367,7 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
     const n2 = await createNode(2, {
       term: 3,
       onHandlerError: (err, env) => errors.push(`${env.type}:${(err as Error).message}`),
-      onServerHigherTerm: () => {
+      onRaiseTerm: () => {
         if (failTermStep) throw new Error('fsync failed');
       },
     });
@@ -436,7 +442,7 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
       term: 5,
       // Slow persistence: the new term becomes visible only 5 ms later (like an fsync), so the second
       // RequestVote arrives while the first is still raising the term.
-      onServerHigherTerm: async (newTerm) => {
+      onRaiseTerm: async (newTerm) => {
         raises.push(newTerm);
         await new Promise((resolve) => setTimeout(resolve, 5));
         votedFor = null;
@@ -473,6 +479,80 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
     expect(n2.getTerm()).toBe(8);
     expect(m1.payload.granted).toBe(true);
     expect(m3.term).toBe(8);
+  });
+
+  it('UT-M1-02 client and server raise the term through one TermGate, so overlapping raises never rewind it', async () => {
+    // Raising to 7 persists slowly (20 ms), raising to 8 quickly (5 ms): without one shared queue the
+    // 8 would land first and the late 7 would overwrite it.
+    const n1 = await createNode(1, {
+      term: 5,
+      onRaiseTerm: (newTerm) => new Promise((resolve) => setTimeout(resolve, newTerm === 7 ? 20 : 5)),
+    });
+    const n3 = await createNode(3, { term: 7 });
+    const n4 = await createNode(4, { term: 8 });
+    n3.server.register<Record<string, never>, WhoIsGMReply>('WhoIsGM', () => ({ leaderId: 3, term: 7 }));
+    n1.server.register<RequestVoteArgs, RequestVoteReply>('RequestVote', () => ({ granted: true }));
+
+    // Two term-7 replies arrive together (client side), then a term-8 RequestVote (server side).
+    const replies = Promise.all([
+      n1.client.call<Record<string, never>, WhoIsGMReply>(3, 'WhoIsGM', {}, 500),
+      n1.client.call<Record<string, never>, WhoIsGMReply>(3, 'WhoIsGM', {}, 500),
+    ]);
+    await jest.advanceTimersByTimeAsync(1);
+    const vote = n4.client.call<RequestVoteArgs, RequestVoteReply>(
+      1,
+      'RequestVote',
+      { candidateId: 4, lastLogTerm: 0, lastLogOffset: 0 },
+      500,
+    );
+    await jest.advanceTimersByTimeAsync(100);
+    await replies;
+    expect((await vote).payload).toEqual({ granted: true });
+
+    expect(n1.termHistory).toEqual([5, 7, 8]);
+    expect(n1.getTerm()).toBe(8);
+  });
+
+  it('UT-M1-02 a call settles only on the callee\'s reply of the expected type', async () => {
+    const n1 = await createNode(1, { term: 2 });
+    const n2 = await createNode(2, { term: 2 });
+    const n3 = await createNode(3, { term: 2 });
+    let release!: () => void;
+    let seenRequestId = '';
+    n2.server.register<Record<string, never>, WhoIsGMReply>('WhoIsGM', async (_from, env) => {
+      seenRequestId = env.requestId;
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { leaderId: 2, term: 2 };
+    });
+
+    let settled = false;
+    const call = n1.client.call<Record<string, never>, WhoIsGMReply>(2, 'WhoIsGM', {}, 500).then((env) => {
+      settled = true;
+      return env;
+    });
+    await jest.advanceTimersByTimeAsync(5);
+    expect(seenRequestId).toBe('1-a-1');
+
+    const forged = (from: NodeId, type: Envelope['type'], via: typeof n2): void =>
+      via.transport.send(1, {
+        type,
+        term: 2,
+        lamport: 50,
+        senderId: from,
+        requestId: `${from}-x-1`,
+        replyTo: seenRequestId,
+        payload: { leaderId: from, term: 2 },
+      });
+    forged(3, 'WhoIsGMReply', n3); // right replyTo, wrong peer
+    forged(2, 'ForwardReply', n2); // right peer, wrong reply type
+    await jest.advanceTimersByTimeAsync(5);
+    expect(settled).toBe(false);
+
+    release();
+    await jest.advanceTimersByTimeAsync(5);
+    expect((await call).payload).toEqual({ leaderId: 2, term: 2 });
   });
 
   it('UT-M1-02 ElectionStub and ReplicationStub return typed term and reply', async () => {

@@ -1,8 +1,11 @@
 import type { LogicalClock } from '../shared/ports/clock.port';
 import type { TransportPort } from '../shared/ports/transport.port';
 import type { Envelope, MessageType, NodeId } from '../shared/types/envelope';
+import { REPLY_TYPE_MAP } from './rpc-server';
+import type { TermGate } from './term-gate';
 
 export { RpcServer, type RpcServerOptions, type TermGuard } from './rpc-server';
+export { TermGate } from './term-gate';
 
 /** Error thrown when an RPC call does not receive a reply before its timeout expires. */
 export class RpcTimeoutError extends Error {
@@ -31,11 +34,16 @@ export interface RpcClientOptions {
   transport: TransportPort;
   clock: LogicalClock;
   getTerm: () => number;
-  onHigherTerm?: (term: number) => Promise<void> | void;
+  /** The gate shared with this node's RpcServer; a reply with a higher term raises the term through it. */
+  termGate?: TermGate;
   scheduler?: RpcScheduler;
+  /** Distinguishes this client's requestIds from an earlier run's (default: start time, base 36). */
+  incarnation?: string;
 }
 
 interface PendingCall {
+  to: NodeId;
+  replyType: MessageType | undefined;
   resolve: (env: Envelope<never>) => void;
   reject: (err: unknown) => void;
   timer: unknown;
@@ -50,7 +58,8 @@ export class RpcClient {
   private readonly transport: TransportPort;
   private readonly clock: LogicalClock;
   private readonly getTerm: () => number;
-  private readonly onHigherTerm?: (term: number) => Promise<void> | void;
+  private readonly termGate?: TermGate;
+  private readonly incarnation: string;
   private readonly scheduler: RpcScheduler;
   private readonly pending = new Map<string, PendingCall>();
   private seq = 0;
@@ -61,14 +70,15 @@ export class RpcClient {
     this.transport = options.transport;
     this.clock = options.clock;
     this.getTerm = options.getTerm;
-    this.onHigherTerm = options.onHigherTerm;
+    this.termGate = options.termGate;
+    this.incarnation = options.incarnation ?? Date.now().toString(36);
     this.scheduler = options.scheduler ?? {
       setTimeout: (cb, ms) => globalThis.setTimeout(cb, ms),
       clearTimeout: (h) => globalThis.clearTimeout(h as ReturnType<typeof setTimeout>),
     };
 
-    this.transport.onMessage((_from, env) => {
-      void this.handleReply(env);
+    this.transport.onMessage((from, env) => {
+      void this.handleReply(from, env);
     });
   }
 
@@ -83,7 +93,7 @@ export class RpcClient {
       return Promise.reject(new Error('RpcClient is closed'));
     }
 
-    const requestId = `${this.selfId}-${++this.seq}`;
+    const requestId = this.nextRequestId();
     const env: Envelope<TReq> = {
       type,
       term: this.getTerm(),
@@ -95,6 +105,8 @@ export class RpcClient {
 
     return new Promise<Envelope<TRes>>((resolve, reject) => {
       const entry: PendingCall = {
+        to,
+        replyType: REPLY_TYPE_MAP[type],
         resolve: resolve as (env: Envelope<never>) => void,
         reject,
         timer: undefined,
@@ -128,7 +140,7 @@ export class RpcClient {
       term: this.getTerm(),
       lamport: this.clock.tick(),
       senderId: this.selfId,
-      requestId: `${this.selfId}-${++this.seq}`,
+      requestId: this.nextRequestId(),
       payload,
     };
     this.transport.send(to, env);
@@ -144,22 +156,27 @@ export class RpcClient {
     this.pending.clear();
   }
 
-  private async handleReply(env: Envelope): Promise<void> {
+  private nextRequestId(): string {
+    return `${this.selfId}-${this.incarnation}-${++this.seq}`;
+  }
+
+  private async handleReply(from: NodeId, env: Envelope): Promise<void> {
     if (env.replyTo === undefined) {
       return;
     }
     // Every received message is a Lamport receive event, even a late or unknown reply whose payload is dropped.
     this.clock.onReceive(env.lamport);
     const entry = this.pending.get(env.replyTo);
-    if (!entry) {
+    // Only the callee's reply of the expected type settles the call; anything else is dropped.
+    if (!entry || entry.to !== from || entry.replyType !== env.type) {
       return;
     }
     this.pending.delete(env.replyTo);
     this.scheduler.clearTimeout(entry.timer);
 
     try {
-      if (env.term > this.getTerm() && this.onHigherTerm) {
-        await this.onHigherTerm(env.term);
+      if (env.term > this.getTerm() && this.termGate) {
+        await this.termGate.onHigherTerm(env.term);
       }
       entry.resolve(env as Envelope<never>);
     } catch (err) {
