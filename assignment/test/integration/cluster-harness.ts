@@ -26,7 +26,7 @@ import type {
 import type { NodeStatus } from '../../src/shared/types/status';
 import { createSeededRng, FaultInjector } from '../../src/transport/fault-injector';
 import { InMemoryNetwork, InMemoryTransport } from '../../src/transport/in-memory-transport';
-import { RpcClient, RpcServer } from '../../src/transport/rpc';
+import { RequestIds, RpcClient, RpcServer, TermGate } from '../../src/transport/rpc';
 import { ElectionStub, ForwardStub, ReplicationStub } from '../../src/transport/stubs';
 
 /** Configuration options for {@link ClusterHarness}. */
@@ -427,27 +427,16 @@ export class ClusterHarness {
     let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
     let appStopped = false;
 
-    const rpcClient = new RpcClient({
-      selfId: id,
-      transport,
-      clock,
-      getTerm: () => consensus.currentTerm(),
+    // One TermGate and one RequestIds per node, shared by client (replies) and server (requests), as startCore wires them.
+    const termGate = new TermGate({
+      currentTerm: () => consensus.currentTerm(),
       onHigherTerm: async (term) => {
         await consensus.onHigherTerm(term);
       },
     });
-
-    const rpcServer = new RpcServer({
-      selfId: id,
-      transport,
-      clock,
-      termGuard: {
-        currentTerm: () => consensus.currentTerm(),
-        onHigherTerm: async (term) => {
-          await consensus.onHigherTerm(term);
-        },
-      },
-    });
+    const requestIds = new RequestIds(id, `g${restartGeneration}`);
+    const rpcClient = new RpcClient({ selfId: id, transport, clock, termGate, requestIds });
+    const rpcServer = new RpcServer({ selfId: id, transport, clock, termGate, requestIds });
 
     const electionStub = new ElectionStub(rpcClient, config.rpcTimeoutMs);
     const replicationStub = new ReplicationStub(rpcClient, config.rpcTimeoutMs);
@@ -503,6 +492,13 @@ export class ClusterHarness {
       roleInfo: () => consensus.roleInfo(),
     };
 
+    // restart() copies a rebuilt node into the object kept in nodesById, so liveness is read from there; the
+    // rpcClient check makes the closures of an earlier incarnation of this node report not-live.
+    const isLive = (): boolean => {
+      const current = this.nodesById.get(id);
+      return current !== undefined && current.rpcClient === rpcClient && current.alive;
+    };
+
     const stopHeartbeat = () => {
       if (heartbeatTimer !== null) {
         clearInterval(heartbeatTimer);
@@ -511,7 +507,7 @@ export class ClusterHarness {
     };
 
     const sendHeartbeat = (leaderTerm: number) => {
-      if (!nodeRef.alive || consensus.roleInfo().role !== 'GM' || consensus.currentTerm() !== leaderTerm) {
+      if (!isLive() || consensus.roleInfo().role !== 'GM' || consensus.currentTerm() !== leaderTerm) {
         return;
       }
       const args: AppendEntriesArgs = {
@@ -526,7 +522,7 @@ export class ClusterHarness {
           .appendEntries(peer.id, args)
           .then((res) => {
             if (
-              nodeRef.alive &&
+              isLive() &&
               res.reply.success &&
               consensus.roleInfo().role === 'GM' &&
               consensus.currentTerm() === leaderTerm

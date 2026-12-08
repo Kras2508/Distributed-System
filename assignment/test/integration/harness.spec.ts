@@ -12,7 +12,7 @@ describe('ClusterHarness Early Integration Tests (QB-09a)', () => {
     jest.useRealTimers();
   });
 
-  it('CT-01-01 elects 1 GM within 5000ms simulated time and passes invariants', async () => {
+  it('CT-01-11 elects 1 GM within 5000ms simulated time and passes invariants', async () => {
     jest.useFakeTimers();
     jest.setSystemTime(10_000);
 
@@ -36,7 +36,7 @@ describe('ClusterHarness Early Integration Tests (QB-09a)', () => {
     harness.assertInvariants();
   });
 
-  it('CT-02-01 kill leader elects new GM on higher term and restart rejoins as BACKUP at new term', async () => {
+  it('CT-02-11 kill leader elects new GM on higher term and restart rejoins as BACKUP at new term', async () => {
     jest.useFakeTimers();
     jest.setSystemTime(10_000);
 
@@ -68,7 +68,7 @@ describe('ClusterHarness Early Integration Tests (QB-09a)', () => {
     harness.assertInvariants();
   });
 
-  it('CT-01-02 partition [[1,2],[3,4,5]] then heal converges safely and passes invariants', async () => {
+  it('CT-04-11 partition [[1,2],[3,4,5]] then heal converges safely and passes invariants', async () => {
     jest.useFakeTimers();
     jest.setSystemTime(10_000);
 
@@ -114,7 +114,7 @@ describe('ClusterHarness Early Integration Tests (QB-09a)', () => {
     harness.assertInvariants();
   });
 
-  it('CT-01-03 attaches and stops makeApp instances and checks invariants', async () => {
+  it('CT-01-12 attaches and stops makeApp instances and checks invariants', async () => {
     jest.useFakeTimers();
     jest.setSystemTime(10_000);
 
