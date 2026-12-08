@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import {
   StatusTable,
   type NodeEndpoint,
+  type NodeStatusRow,
   type StatusFetchFn,
 } from '../../src/admin/status-table';
 
@@ -31,7 +32,7 @@ export interface WatchRunOptions extends StatusRunOptions {
 
 export type StatusCommand = 'status' | 'watch';
 
-interface ParsedStatusCliArgs {
+export interface ParsedStatusCliArgs {
   command: StatusCommand;
   configPath?: string;
   local: boolean;
@@ -95,7 +96,9 @@ export function loadNodeEndpoints(configPath?: string, local?: boolean): NodeEnd
     ) {
       throw new Error(`Invalid node entry at index ${idx} in ${resolved}`);
     }
-    const host = typeof node.host === 'string' && node.host.length > 0 ? node.host : '127.0.0.1';
+    // Same precedence as scripts/admin/index.ts so `status` and fault commands hit the same host.
+    const configHost = typeof node.host === 'string' && node.host.length > 0 ? node.host : undefined;
+    const host = process.env.WOLFNET_ADMIN_HOST || configHost || '127.0.0.1';
     return {
       nodeId: node.id,
       baseUrl: `http://${host}:${node.adminPort}`,
@@ -134,10 +137,9 @@ export async function runWatch(opts?: WatchRunOptions): Promise<void> {
 
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let resolveStop!: () => void;
-  const stopPromise = new Promise<void>((resolve) => {
-    resolveStop = resolve;
-  });
+  // Wakes whatever the loop is currently awaiting. Each iteration makes a fresh promise, so a long
+  // `watch` never piles reactions onto one long-lived promise.
+  let wake: () => void = () => undefined;
 
   const stop = (): void => {
     if (stopped) return;
@@ -148,7 +150,7 @@ export async function runWatch(opts?: WatchRunOptions): Promise<void> {
     }
     opts?.signal?.removeEventListener('abort', stop);
     process.off('SIGINT', stop);
-    resolveStop();
+    wake();
   };
 
   opts?.signal?.addEventListener('abort', stop, { once: true });
@@ -156,25 +158,23 @@ export async function runWatch(opts?: WatchRunOptions): Promise<void> {
 
   try {
     while (!stopped) {
-      const rows = await Promise.race([
-        table.fetchStatuses(endpoints, fetchFn),
-        stopPromise.then(() => null),
-      ]);
+      const rows = await new Promise<NodeStatusRow[] | null>((resolve, reject) => {
+        wake = () => resolve(null);
+        table.fetchStatuses(endpoints, fetchFn).then(resolve, reject);
+      });
       if (stopped || rows === null) break;
 
       const output = table.render(rows, { color: opts?.color });
       write(`${CLEAR_SCREEN}${output}`);
       if (stopped) break;
 
-      await Promise.race([
-        stopPromise,
-        new Promise<void>((resolve) => {
-          timer = setTimeout(() => {
-            timer = undefined;
-            resolve();
-          }, intervalMs);
-        }),
-      ]);
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+        timer = setTimeout(() => {
+          timer = undefined;
+          resolve();
+        }, intervalMs);
+      });
     }
   } finally {
     stop();
@@ -199,7 +199,8 @@ export function readCliFlagValue(argv: string[], index: number, flag: string): {
   return { value, nextIndex: index + 1 };
 }
 
-function parseStatusCliArgs(argv: string[]): ParsedStatusCliArgs {
+/** Parses `status|watch [--config p] [--local] [--interval ms] [--no-color] [--help]`. */
+export function parseStatusCliArgs(argv: string[]): ParsedStatusCliArgs {
   let command: StatusCommand | undefined;
   let configPath: string | undefined;
   let local = false;
