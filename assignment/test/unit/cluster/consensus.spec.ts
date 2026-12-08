@@ -1,11 +1,30 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ConsensusModule, isLogAtLeastAsUpToDate } from '../../../src/cluster/consensus';
+import { ClusterConfig, type RawClusterConfig } from '../../../src/cluster/cluster-config';
+import { ConsensusModule, type ElectionRpcStub, isLogAtLeastAsUpToDate } from '../../../src/cluster/consensus';
 import { ElectionTimer, type TimerHandle, type TimerScheduler } from '../../../src/cluster/election-timer';
 import { MetaStore, type FsOps, type MetaFileHandle } from '../../../src/cluster/meta-store';
+import { QuorumTracker } from '../../../src/cluster/quorum-tracker';
 import { LogStore } from '../../../src/replication/log-store';
 import type { LogEntry, RoleInfo } from '../../../src/shared/ports/action-log.port';
+
+function makeRawConfig(selfId = 1): { config: ClusterConfig; selfId: number } {
+  const raw: RawClusterConfig = {
+    heartbeatMs: 300,
+    electionTimeoutMs: [1500, 3000],
+    rpcTimeoutMs: 500,
+    phaseDeadlineMs: { NIGHT: 30000, DAY: 60000 },
+    nodes: [
+      { id: 1, host: 'n1', wsPort: 3001, rpcPort: 4001, adminPort: 5001 },
+      { id: 2, host: 'n2', wsPort: 3002, rpcPort: 4002, adminPort: 5002 },
+      { id: 3, host: 'n3', wsPort: 3003, rpcPort: 4003, adminPort: 5003 },
+      { id: 4, host: 'n4', wsPort: 3004, rpcPort: 4004, adminPort: 5004 },
+      { id: 5, host: 'n5', wsPort: 3005, rpcPort: 4005, adminPort: 5005 },
+    ],
+  };
+  return { config: ClusterConfig.fromObject(raw, selfId), selfId };
+}
 
 function makeLogEntry(offset: number, term: number): LogEntry<'NoOp'> {
   return {
@@ -111,10 +130,11 @@ function createDeferredFsMock(): {
 describe('ConsensusModule RequestVote & Log Comparison', () => {
   const tempDirs: string[] = [];
 
-  async function createHarness(opts?: { useMockFs?: boolean }) {
+  async function createHarness(opts?: { useMockFs?: boolean; selfId?: number }) {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wolfnet-consensus-'));
     tempDirs.push(dir);
 
+    const { config } = makeRawConfig(opts?.selfId ?? 1);
     const mockFs = opts?.useMockFs ? createDeferredFsMock() : undefined;
     const meta = new MetaStore(dir, mockFs?.fsOps);
     await meta.load();
@@ -130,8 +150,8 @@ describe('ConsensusModule RequestVote & Log Comparison', () => {
       scheduler: fakeClock.scheduler,
     });
 
-    const consensus = new ConsensusModule({ meta, log, timer });
-    return { dir, meta, log, timer, fakeClock, mockFs, consensus };
+    const consensus = new ConsensusModule({ config, meta, log, timer });
+    return { dir, config, meta, log, timer, fakeClock, mockFs, consensus };
   }
 
   afterEach(async () => {
@@ -425,6 +445,292 @@ describe('ConsensusModule RequestVote & Log Comparison', () => {
       });
       expect(res).toEqual({ term: 3, reply: { granted: true } });
       expect(meta.votedFor).toBe(4);
+    });
+  });
+
+  describe('UT-M3-04 QuorumTracker, Election & Check-Quorum', () => {
+    it('UT-M3-04-01 QuorumTracker tracks recordHeard, hasQuorum across window, reset, and peerStatuses', () => {
+      let nowMs = 1000;
+      const tracker = new QuorumTracker([2, 3, 4, 5], () => nowMs);
+
+      expect(tracker.hasQuorum(3, 2000)).toBe(false);
+      expect(tracker.lastHeardMs(2)).toBe(0);
+      expect(tracker.peerStatuses(1000)).toEqual([
+        { nodeId: 2, status: 'suspected', lastHeardMs: 0 },
+        { nodeId: 3, status: 'suspected', lastHeardMs: 0 },
+        { nodeId: 4, status: 'suspected', lastHeardMs: 0 },
+        { nodeId: 5, status: 'suspected', lastHeardMs: 0 },
+      ]);
+
+      tracker.recordHeard(2);
+      tracker.recordHeard(999); // unknown peer ignored
+      nowMs = 1500;
+      tracker.recordHeard(3);
+      nowMs = 2000;
+
+      expect(tracker.lastHeardMs(2)).toBe(1000);
+      expect(tracker.lastHeardMs(999)).toBe(0);
+      expect(tracker.hasQuorum(3, 2000)).toBe(true);
+      expect(tracker.peerStatuses(600)).toEqual([
+        { nodeId: 2, status: 'suspected', lastHeardMs: 1000 },
+        { nodeId: 3, status: 'alive', lastHeardMs: 1500 },
+        { nodeId: 4, status: 'suspected', lastHeardMs: 0 },
+        { nodeId: 5, status: 'suspected', lastHeardMs: 0 },
+      ]);
+
+      nowMs = 3200;
+      // Peer 2 heard at 1000 < (3200 - 2000 = 1200) -> only self + peer 3 = 2 < 3.
+      expect(tracker.hasQuorum(3, 2000)).toBe(false);
+
+      tracker.reset(4000);
+      expect(tracker.lastHeardMs(2)).toBe(0);
+      expect(tracker.lastHeardMs(3)).toBe(0);
+      tracker.recordHeard(2, 3500); // older than startedAt=4000
+      tracker.recordHeard(3, 4100);
+      nowMs = 4200;
+      expect(tracker.hasQuorum(3, 2000)).toBe(false);
+
+      // Clock starting at 0 still counts recordHeard at t=0.
+      let zeroClock = 0;
+      const zeroTracker = new QuorumTracker([2, 3], () => zeroClock);
+      zeroTracker.recordHeard(2, 0);
+      expect(zeroTracker.hasQuorum(2, 1500)).toBe(true);
+      expect(zeroTracker.peerStatuses(1500)[0]).toEqual({ nodeId: 2, status: 'alive', lastHeardMs: 0 });
+      zeroClock = 2000;
+      expect(zeroTracker.hasQuorum(2, 1500)).toBe(false);
+    });
+
+    it('UT-M3-04-02 GM stays GM when majority responds within window and steps down with onRoleChanged on missed quorum', async () => {
+      jest.useFakeTimers();
+      jest.setSystemTime(1000);
+      try {
+        const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wolfnet-quorum-'));
+        tempDirs.push(dir);
+        const { config } = makeRawConfig(1);
+        const mockFs = createDeferredFsMock();
+        const meta = new MetaStore(dir, mockFs.fsOps);
+        await meta.load();
+        const log = new LogStore(dir, mockFs.fsOps);
+        await log.load();
+
+        const quorumTracker = new QuorumTracker(
+          config.peers.map((p) => p.id),
+          () => Date.now(),
+        );
+        const electionStub: ElectionRpcStub = {
+          requestVote: jest.fn(async () => ({ term: 1, reply: { granted: true } })),
+        };
+        const timer = new ElectionTimer({ minMs: 1500, maxMs: 3000, rng: () => 0 });
+        expect(timer.currentTimeoutMs()).toBeNull();
+
+        const consensus = new ConsensusModule({
+          config,
+          meta,
+          log,
+          timer,
+          electionStub,
+          quorumTracker,
+          now: () => Date.now(),
+        });
+
+        const events: RoleInfo[] = [];
+        consensus.onRoleChanged((info) => events.push(info));
+
+        consensus.start();
+        const initialWindow = timer.currentTimeoutMs()!;
+        expect(initialWindow).toBeGreaterThanOrEqual(1500);
+        expect(initialWindow).toBeLessThanOrEqual(3000);
+
+        // Advance to first election timeout -> wins election and becomes GM.
+        await jest.advanceTimersByTimeAsync(initialWindow);
+        expect(consensus.roleInfo()).toEqual({ role: 'GM', term: 1, leaderId: 1, ready: false });
+
+        consensus.setReady(true);
+        expect(consensus.roleInfo().ready).toBe(true);
+
+        // Majority (peers 2 & 3) respond before the GM's check-quorum window expires.
+        await jest.advanceTimersByTimeAsync(500);
+        quorumTracker.recordHeard(2);
+        quorumTracker.recordHeard(3);
+        await jest.advanceTimersByTimeAsync(1000);
+
+        expect(consensus.roleInfo().role).toBe('GM');
+        expect(consensus.roleInfo().ready).toBe(true);
+
+        // Advance one full window without any peer responses -> GM steps down to BACKUP.
+        await jest.advanceTimersByTimeAsync(1500);
+        expect(consensus.roleInfo()).toEqual({ role: 'BACKUP', term: 1, leaderId: null, ready: false });
+        expect(events).toEqual([
+          { role: 'CANDIDATE', term: 1, leaderId: null, ready: false },
+          { role: 'GM', term: 1, leaderId: 1, ready: false },
+          { role: 'GM', term: 1, leaderId: 1, ready: true },
+          { role: 'BACKUP', term: 1, leaderId: null, ready: false },
+        ]);
+
+        consensus.stop();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('UT-M3-04-05 a ready GM seeing a higher term drops to BACKUP before the new term is persisted', async () => {
+      jest.useFakeTimers();
+      jest.setSystemTime(1000);
+      try {
+        const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wolfnet-gm-stepdown-'));
+        tempDirs.push(dir);
+        const { config } = makeRawConfig(1);
+        const mockFs = createDeferredFsMock();
+        const meta = new MetaStore(dir, mockFs.fsOps);
+        await meta.load();
+        const log = new LogStore(dir, mockFs.fsOps);
+        await log.load();
+        const electionStub: ElectionRpcStub = {
+          requestVote: jest.fn(async () => ({ term: 1, reply: { granted: true } })),
+        };
+        const timer = new ElectionTimer({ minMs: 1500, maxMs: 3000, rng: () => 0 });
+        const consensus = new ConsensusModule({ config, meta, log, timer, electionStub });
+
+        consensus.start();
+        await jest.advanceTimersByTimeAsync(timer.currentTimeoutMs()!);
+        consensus.setReady(true);
+        expect(consensus.roleInfo()).toEqual({ role: 'GM', term: 1, leaderId: 1, ready: true });
+
+        const events: RoleInfo[] = [];
+        consensus.onRoleChanged((info) => events.push(info));
+        const releaseSync = mockFs.enableSyncGate();
+        const stepping = consensus.onHigherTerm(7);
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+
+        // Mid-persist: no longer GM or ready, and a late setReady(true) cannot revive readiness.
+        expect(consensus.roleInfo()).toMatchObject({ role: 'BACKUP', leaderId: null, ready: false });
+        consensus.setReady(true);
+        expect(consensus.roleInfo().ready).toBe(false);
+        expect(events).toEqual([]);
+
+        releaseSync();
+        await expect(stepping).resolves.toBe(true);
+        expect(consensus.roleInfo()).toEqual({ role: 'BACKUP', term: 7, leaderId: null, ready: false });
+        expect(meta.votedFor).toBeNull();
+        expect(events).toEqual([{ role: 'BACKUP', term: 7, leaderId: null, ready: false }]);
+        // The election timer keeps running, so the demoted node can still stand for election.
+        expect(timer.isRunning()).toBe(true);
+        consensus.stop();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('UT-M3-04-03 candidate saves term/votedFor before sending RequestVote and only counts matching-term granted replies', async () => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wolfnet-vote-count-'));
+      tempDirs.push(dir);
+      const { config } = makeRawConfig(1);
+      const mockFs = createDeferredFsMock();
+      const meta = new MetaStore(dir, mockFs.fsOps);
+      await meta.load();
+      const log = new LogStore(dir, mockFs.fsOps);
+      await log.load();
+
+      const callOrder: string[] = [];
+      let round = 1;
+      const electionStub: ElectionRpcStub = {
+        requestVote: jest.fn(async (to) => {
+          callOrder.push(`rpc:${to}:persisted=${mockFs.getPersistedJson()}`);
+          if (round === 1) {
+            if (to === 2) return { term: 0, reply: { granted: true } }; // stale term ignored
+            if (to === 3) return { term: 1, reply: { granted: false } }; // rejected
+            if (to === 4) return { term: 1, reply: { granted: true } }; // valid grant (1+1=2 < 3)
+            throw new Error('timeout');
+          }
+          return { term: 2, reply: { granted: true } };
+        }),
+      };
+
+      const fakeClock = createFakeScheduler();
+      const timer = new ElectionTimer({ minMs: 1500, maxMs: 3000, rng: () => 0.5, scheduler: fakeClock.scheduler });
+      const consensus = new ConsensusModule({ config, meta, log, timer, electionStub });
+
+      await consensus.onElectionTimeout();
+      expect(callOrder.length).toBe(4);
+      expect(callOrder[0]).toContain('"currentTerm":1,"votedFor":1');
+      expect(consensus.roleInfo()).toEqual({ role: 'CANDIDATE', term: 1, leaderId: null, ready: false });
+
+      round = 2;
+      await consensus.onElectionTimeout();
+      expect(consensus.roleInfo()).toEqual({ role: 'GM', term: 2, leaderId: 1, ready: false });
+    });
+
+    it('UT-M3-04-04 candidate steps down on higher-term reply or acknowledgeLeader, and stop() halts timeouts', async () => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wolfnet-stepdown-'));
+      tempDirs.push(dir);
+      const { config } = makeRawConfig(1);
+      const mockFs = createDeferredFsMock();
+      const meta = new MetaStore(dir, mockFs.fsOps);
+      await meta.load();
+      const log = new LogStore(dir, mockFs.fsOps);
+      await log.load();
+
+      let replyTerm = 4;
+      const electionStub: ElectionRpcStub = {
+        requestVote: jest.fn(async () => ({ term: replyTerm, reply: { granted: false } })),
+      };
+      const fakeClock = createFakeScheduler();
+      const timer = new ElectionTimer({ minMs: 1500, maxMs: 3000, rng: () => 0.5, scheduler: fakeClock.scheduler });
+      const consensus = new ConsensusModule({ config, meta, log, timer, electionStub });
+
+      // Higher-term RequestVote reply steps candidate down to BACKUP.
+      await consensus.onElectionTimeout();
+      expect(consensus.roleInfo()).toEqual({ role: 'BACKUP', term: 4, leaderId: null, ready: false });
+      expect(meta.votedFor).toBeNull();
+
+      // Next timeout starts term 5 as CANDIDATE; peer replies in term 5 with granted: false -> stays CANDIDATE.
+      replyTerm = 5;
+      timer.start(() => undefined);
+      await consensus.onElectionTimeout();
+      expect(consensus.roleInfo().role).toBe('CANDIDATE');
+      expect(consensus.currentTerm()).toBe(5);
+
+      // Stale acknowledgeLeader is rejected.
+      expect(await consensus.acknowledgeLeader(2, 4)).toBe(false);
+      expect(consensus.roleInfo().role).toBe('CANDIDATE');
+
+      // Valid same-term acknowledgeLeader steps CANDIDATE down to BACKUP with leaderId=3.
+      expect(await consensus.acknowledgeLeader(3, 5)).toBe(true);
+      expect(consensus.roleInfo()).toEqual({ role: 'BACKUP', term: 5, leaderId: 3, ready: false });
+
+      // Higher-term acknowledgeLeader advances term and updates leaderId.
+      expect(await consensus.acknowledgeLeader(5, 7)).toBe(true);
+      expect(consensus.roleInfo()).toEqual({ role: 'BACKUP', term: 7, leaderId: 5, ready: false });
+
+      // stop() suppresses onElectionTimeout().
+      consensus.stop();
+      await consensus.onElectionTimeout();
+      expect(consensus.currentTerm()).toBe(7);
+
+      // Single-node cluster becomes GM immediately on election timeout.
+      const singleCfg = ClusterConfig.fromObject(
+        {
+          heartbeatMs: 300,
+          electionTimeoutMs: [1500, 3000],
+          rpcTimeoutMs: 500,
+          phaseDeadlineMs: { NIGHT: 30000, DAY: 60000 },
+          nodes: [{ id: 1, host: 'n1', wsPort: 3001, rpcPort: 4001, adminPort: 5001 }],
+        },
+        1,
+      );
+      const singleMeta = new MetaStore(dir, createDeferredFsMock().fsOps);
+      await singleMeta.load();
+      const singleLog = new LogStore(dir, createDeferredFsMock().fsOps);
+      await singleLog.load();
+      const singleTimer = new ElectionTimer({ minMs: 1500, maxMs: 3000, rng: () => 0.5, scheduler: fakeClock.scheduler });
+      const singleConsensus = new ConsensusModule({
+        config: singleCfg,
+        meta: singleMeta,
+        log: singleLog,
+        timer: singleTimer,
+      });
+      await singleConsensus.onElectionTimeout();
+      expect(singleConsensus.roleInfo()).toEqual({ role: 'GM', term: 1, leaderId: 1, ready: false });
     });
   });
 });
