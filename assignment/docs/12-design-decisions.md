@@ -22,6 +22,7 @@ Các điểm dưới đây thiết kế v2 chưa nói rõ hoặc tự mâu thu�
 | ADR-15 | Join retry qua node khác | Node mới trả `JOIN_LOST` thay vì token không có trong log; client join lại với requestId mới | docs/08 §8.2 |
 | ADR-16 | `kill-after` "trước khi tới đa số" | Tầng admin không thấy bước replication trong core → bọc `propose` và exit ngay sau append (gần đúng) | docs/08 §8.3 |
 | ADR-17 | `createApp(nodeId)` có mở cổng không | `listen` mặc định **true** (main.ts không truyền gì); test và harness phải truyền `{listen:false}` | docs/03 §3.4 |
+| ADR-18 | FR-M3-05 "mọi message có term cũ bị từ chối" quá rộng | Chỉ `RequestVote`, `AppendEntries`, `StatsPrepare`/`StatsDecision` bị fence theo term; `Forward`/`WhoIsGM` thì không (không mang quyết định theo term; node term cũ vẫn phải forward và hỏi GM được; GM tự kiểm vai khi `propose`). Term cao hơn ở bất kỳ message nào vẫn nâng term | docs/08 §8.1 |
 
 ## Câu hỏi bảo vệ bổ sung
 
