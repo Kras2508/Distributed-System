@@ -27,7 +27,10 @@ export interface Envelope<P = unknown> {
   /** Lamport clock của người gửi, sau tick (FR-M5-03). */
   lamport: number;
   senderId: NodeId;
-  /** `${senderId}-${counter}`, duy nhất theo người gửi. */
+  /**
+   * `${senderId}-${incarnation}-${seq}`, duy nhất theo người gửi và theo lần chạy (incarnation = lúc khởi động),
+   * để reply cho lần chạy trước khi restart không khớp nhầm. Khác requestId của lệnh client (ProposedEntry).
+   */
   requestId: string;
   /** Chỉ có ở reply: requestId của request. */
   replyTo?: string;
