@@ -203,6 +203,8 @@ export class ReplicationService {
         commitOffset: this.commitOffsetValue,
       };
       const res = await this.replicationStub.appendEntries(peerId, args);
+      // Over RpcClient the TermGate has already raised the term before the reply resolves; this covers
+      // other stubs. applyHigherTerm only ever raises, so the extra call cannot rewind the term.
       if (res.term > this.consensus.currentTerm()) {
         await this.consensus.onHigherTerm(res.term);
         return;

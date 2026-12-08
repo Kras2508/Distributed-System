@@ -43,6 +43,8 @@ export class ConsensusModule {
   private isReady = false;
   private started = false;
   private stopped = false;
+  /** Bumped by every granted vote and leader contact; a timeout fired at an older epoch is stale. */
+  private contactEpoch = 0;
   private quorumWindowMs: number;
   private readonly roleListeners: Array<(info: RoleInfo) => void> = [];
   private voteMutex: Promise<void> = Promise.resolve();
@@ -62,7 +64,7 @@ export class ConsensusModule {
   start(): void {
     this.started = true;
     this.stopped = false;
-    this.timer.start(() => { void this.onElectionTimeout(); });
+    this.timer.start(() => void this.onElectionTimeout(this.contactEpoch));
     this.quorumWindowMs = this.timer.currentTimeoutMs() ?? this.config.electionTimeoutMs[1];
   }
 
@@ -111,17 +113,21 @@ export class ConsensusModule {
       );
       if (canVote && logOk) {
         await this.meta.save({ currentTerm: this.meta.currentTerm, votedFor: args.candidateId });
-        if (this.timer.isRunning()) this.resetTimerTrackingWindow();
+        this.noteContact();
         return { term: this.meta.currentTerm, reply: { granted: true } };
       }
       return { term: this.meta.currentTerm, reply: { granted: false } };
     });
   }
 
-  /** Handles election timeout: runs check-quorum when GM, or starts an election when BACKUP/CANDIDATE. */
-  async onElectionTimeout(): Promise<void> {
+  /** Election timeout: check-quorum as GM, else stand. Stale (only re-arms) if contact came after `firedAt`. */
+  async onElectionTimeout(firedAt: number = this.contactEpoch): Promise<void> {
     const campaign = await this.runSerialized(async () => {
       if (this.stopped) return null;
+      if (firedAt !== this.contactEpoch) {
+        this.resetTimerTrackingWindow();
+        return null;
+      }
       if (this.currentRole === 'GM') {
         const windowMs = this.quorumWindowMs || this.config.electionTimeoutMs[1];
         if (this.quorumTracker && !this.quorumTracker.hasQuorum(this.config.quorum(), windowMs)) {
@@ -172,7 +178,7 @@ export class ConsensusModule {
       if (this.currentRole === 'CANDIDATE') this.currentRole = 'BACKUP';
       this.currentLeaderId = leaderId;
 
-      if (!this.stopped && this.timer.isRunning()) this.resetTimerTrackingWindow();
+      this.noteContact();
       if (prevRole !== this.currentRole || prevLeader !== this.currentLeaderId) this.emitRoleChanged();
       return true;
     });
@@ -248,14 +254,17 @@ export class ConsensusModule {
     this.emitRoleChanged();
   }
 
+  /** Re-arms the election timer; a no-op before start() (the timer has no callback yet) and after stop(). */
   private resetTimerTrackingWindow(): void {
-    try {
-      this.timer.reset();
-      this.quorumWindowMs = this.timer.currentTimeoutMs() ?? this.config.electionTimeoutMs[1];
-    } catch (err) {
-      if (!this.started && err instanceof Error && err.message.includes('without a registered callback')) return;
-      throw err;
-    }
+    if (!this.started || this.stopped) return;
+    this.timer.reset();
+    this.quorumWindowMs = this.timer.currentTimeoutMs() ?? this.config.electionTimeoutMs[1];
+  }
+
+  /** A granted vote or a GM's AppendEntries: re-arms the timer and makes any already-fired timeout stale. */
+  private noteContact(): void {
+    this.contactEpoch += 1;
+    this.resetTimerTrackingWindow();
   }
 
   /**
