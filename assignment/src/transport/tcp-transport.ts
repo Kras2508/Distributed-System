@@ -21,6 +21,12 @@ export type TcpTransportOptions = {
   codec?: LengthPrefixCodec;
   initialBackoffMs?: number;
   maxBackoffMs?: number;
+  /** Frames kept per offline peer; the oldest is dropped beyond this (send is lossy). Default 1024. */
+  maxQueuedFrames?: number;
+  /** Observability hook: called with the delay of every scheduled reconnect attempt. */
+  onReconnectScheduled?: (peer: NodeId, delayMs: number) => void;
+  /** Called when an onMessage handler throws; other handlers still run. Default: ignore. */
+  onHandlerError?: (err: unknown) => void;
 };
 
 interface PeerConnection {
@@ -45,6 +51,9 @@ export class TcpTransport implements TransportPort {
   private readonly codec: LengthPrefixCodec;
   private readonly initialBackoffMs: number;
   private readonly maxBackoffMs: number;
+  private readonly maxQueuedFrames: number;
+  private readonly onReconnectScheduled: (peer: NodeId, delayMs: number) => void;
+  private readonly onHandlerError: (err: unknown) => void;
 
   private readonly peers = new Map<NodeId, PeerConnection>();
   private readonly handlers: Array<(from: NodeId, env: Envelope) => void> = [];
@@ -62,6 +71,9 @@ export class TcpTransport implements TransportPort {
     this.codec = options.codec ?? new LengthPrefixCodec();
     this.initialBackoffMs = options.initialBackoffMs ?? 100;
     this.maxBackoffMs = options.maxBackoffMs ?? 1000;
+    this.maxQueuedFrames = options.maxQueuedFrames ?? 1024;
+    this.onReconnectScheduled = options.onReconnectScheduled ?? (() => undefined);
+    this.onHandlerError = options.onHandlerError ?? (() => undefined);
 
     for (const endpoint of options.peers) {
       if (endpoint.id === this.selfId) continue;
@@ -126,6 +138,11 @@ export class TcpTransport implements TransportPort {
     this.runWithDelay(delay, () => this.writeOrQueue(peer, frame));
   }
 
+  /** True while the outbound connection to `peer` is established. */
+  isConnected(peer: NodeId): boolean {
+    return this.peers.get(peer)?.connected ?? false;
+  }
+
   /** Registers an inbound message listener; multiple listeners are all invoked. */
   onMessage(handler: (from: NodeId, env: Envelope) => void): void {
     this.handlers.push(handler);
@@ -187,14 +204,23 @@ export class TcpTransport implements TransportPort {
         if (!this.running) break;
         const delay = this.faultInjector.decide(env.senderId, this.selfId);
         if (delay === null) continue;
-        this.runWithDelay(delay, () => {
-          for (const handler of this.handlers) handler(env.senderId, env);
-        });
+        this.runWithDelay(delay, () => this.deliver(env));
       }
     });
 
     socket.on('error', () => socket.destroy());
     socket.on('close', () => this.inboundSockets.delete(socket));
+  }
+
+  /** Invokes every handler; one throwing handler cannot skip the others or escape the socket callback. */
+  private deliver(env: Envelope): void {
+    for (const handler of this.handlers) {
+      try {
+        handler(env.senderId, env);
+      } catch (err: unknown) {
+        this.onHandlerError(err);
+      }
+    }
   }
 
   private runWithDelay(delay: number, action: () => void): void {
@@ -215,6 +241,7 @@ export class TcpTransport implements TransportPort {
       peer.socket.write(frame);
       return;
     }
+    if (peer.queue.length >= this.maxQueuedFrames) peer.queue.shift();
     peer.queue.push(frame);
     this.ensureConnected(peer);
   }
@@ -259,6 +286,7 @@ export class TcpTransport implements TransportPort {
     if (!this.running || peer.reconnectTimer !== null) return;
     const delay = peer.backoffMs;
     peer.backoffMs = Math.min(this.maxBackoffMs, peer.backoffMs * 2);
+    this.onReconnectScheduled(peer.endpoint.id, delay);
     peer.reconnectTimer = setTimeout(() => {
       peer.reconnectTimer = null;
       this.ensureConnected(peer);

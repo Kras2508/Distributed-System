@@ -80,6 +80,21 @@ describe('UT-M1-04 TcpTransport', () => {
   }> {
     const fiA = options?.fiA ?? new FaultInjector({ selfId: 1 });
     const fiB = options?.fiB ?? new FaultInjector({ selfId: 2 });
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await createPairOnce(fiA, fiB, options);
+      } catch (err) {
+        // Another process may grab the probed port between release and re-bind; retry with a new one.
+        if ((err as NodeJS.ErrnoException).code !== 'EADDRINUSE' || attempt >= 5) throw err;
+      }
+    }
+  }
+
+  async function createPairOnce(
+    fiA: FaultInjector,
+    fiB: FaultInjector,
+    options?: { initialBackoffMs?: number; maxBackoffMs?: number },
+  ): Promise<{ a: TcpTransport; b: TcpTransport; portA: number; portB: number; fiA: FaultInjector; fiB: FaultInjector }> {
     const portB = await allocateEphemeralPort();
 
     const a = track(
@@ -108,8 +123,14 @@ describe('UT-M1-04 TcpTransport', () => {
         maxBackoffMs: options?.maxBackoffMs ?? 100,
       }),
     );
-    await b.start();
-
+    try {
+      await b.start();
+    } catch (err) {
+      await a.stop();
+      throw err;
+    }
+    // Both directions connected, so tests never race the initial handshake.
+    await waitUntil(() => a.isConnected(2) && b.isConnected(1));
     return { a, b, portA, portB, fiA, fiB };
   }
 
@@ -144,10 +165,11 @@ describe('UT-M1-04 TcpTransport', () => {
     expect(receivedByA.map((item) => item.env)).toEqual(expectedBtoA);
   });
 
-  it('UT-M1-04 reconnects with exponential backoff when peer disconnects or restarts on same port', async () => {
+  it('UT-M1-04 reconnects and flushes queued frames when peer disconnects or restarts on same port', async () => {
     const fiA = new FaultInjector({ selfId: 1 });
     const fiB = new FaultInjector({ selfId: 2 });
     const portB = await allocateEphemeralPort();
+    const reconnects: number[] = [];
 
     // Start sender before peer is listening so initial connect hits ECONNREFUSED and enters backoff.
     const a = track(
@@ -158,15 +180,16 @@ describe('UT-M1-04 TcpTransport', () => {
         faultInjector: fiA,
         initialBackoffMs: 20,
         maxBackoffMs: 80,
+        onReconnectScheduled: (_peer, delayMs) => reconnects.push(delayMs),
       }),
     );
     await a.start();
     const portA = a.boundPort();
 
-    // Queue a message while peer is offline.
+    // Queue a message while peer is offline, after the first connect attempt has failed.
+    await waitUntil(() => reconnects.length >= 1);
     const queuedBeforeStart = makeEnvelope(1, 1);
     a.send(2, queuedBeforeStart);
-    await sleep(45);
 
     const receivedFirst: Envelope[] = [];
     const b1 = track(
@@ -185,14 +208,12 @@ describe('UT-M1-04 TcpTransport', () => {
     await waitUntil(() => receivedFirst.length === 1);
     expect(receivedFirst[0]).toEqual(queuedBeforeStart);
 
-    // Stop peer B, send while B is down, then restart B on the exact same port.
+    // Stop peer B, wait until A has seen the disconnect, send while B is down, then restart B on the same port.
     await b1.stop();
-    await sleep(30);
+    await waitUntil(() => !a.isConnected(2));
 
     const sentDuringOutage = makeEnvelope(1, 2);
     a.send(2, sentDuringOutage);
-
-    await sleep(50);
 
     const receivedAfterRestart: Envelope[] = [];
     const b2 = track(
@@ -221,38 +242,41 @@ describe('UT-M1-04 TcpTransport', () => {
     const receivedByB: Envelope[] = [];
     b.onMessage((_from, env) => receivedByB.push(env));
 
-    // Send-side drop
-    fiA.setDrop(100);
-    a.send(2, makeEnvelope(1, 1));
-    await sleep(40);
-    expect(receivedByB).toHaveLength(0);
+    // Each blocked message is followed, after heal(), by a sentinel on the same TCP stream. TCP keeps
+    // order, so once the sentinel arrives the blocked message would have arrived too had it been sent.
+    // Count B's receive-side decisions so a receive-side block is only healed after B has judged the message.
+    let bDecisions = 0;
+    const decideB = fiB.decide.bind(fiB);
+    fiB.decide = (from, to) => {
+      bDecisions += 1;
+      return decideB(from, to);
+    };
+    let seq = 0;
+    const expectBlocked = async (block: () => void, side: 'send' | 'receive'): Promise<void> => {
+      block();
+      const before = bDecisions;
+      a.send(2, makeEnvelope(1, ++seq, { requestId: 'blocked' }));
+      if (side === 'receive') await waitUntil(() => bDecisions > before);
+      fiA.heal();
+      fiB.heal();
+      const sentinelId = `sentinel-${++seq}`;
+      a.send(2, makeEnvelope(1, seq, { requestId: sentinelId }));
+      await waitUntil(() => receivedByB.some((e) => e.requestId === sentinelId));
+    };
 
-    // Send-side partition
-    fiA.heal();
-    fiA.partition([1]);
-    a.send(2, makeEnvelope(1, 2));
-    await sleep(40);
-    expect(receivedByB).toHaveLength(0);
-
-    // Receive-side drop and partition
-    fiA.heal();
-    fiB.setDrop(100);
-    a.send(2, makeEnvelope(1, 3));
-    await sleep(40);
-    expect(receivedByB).toHaveLength(0);
-
-    fiB.heal();
-    fiB.partition([2]);
-    a.send(2, makeEnvelope(1, 4));
-    await sleep(40);
-    expect(receivedByB).toHaveLength(0);
+    await expectBlocked(() => fiA.setDrop(100), 'send'); // send-side drop
+    await expectBlocked(() => fiA.partition([1]), 'send'); // send-side partition
+    await expectBlocked(() => fiB.setDrop(100), 'receive'); // receive-side drop
+    await expectBlocked(() => fiB.partition([2]), 'receive'); // receive-side partition
+    expect(receivedByB.map((e) => e.requestId)).toEqual(['sentinel-2', 'sentinel-4', 'sentinel-6', 'sentinel-8']);
+    receivedByB.length = 0;
 
     // Heal both and apply delay on both send and receive
     fiB.heal();
     fiA.setDelay(35);
     fiB.setDelay(35);
     const startMs = Date.now();
-    const delayedEnv = makeEnvelope(1, 5);
+    const delayedEnv = makeEnvelope(1, 100);
     a.send(2, delayedEnv);
 
     await waitUntil(() => receivedByB.length === 1);
@@ -261,7 +285,7 @@ describe('UT-M1-04 TcpTransport', () => {
     expect(elapsedMs).toBeGreaterThanOrEqual(50);
 
     // Pending delay timers are cleared cleanly on stop()
-    a.send(2, makeEnvelope(1, 6));
+    a.send(2, makeEnvelope(1, 101));
     await a.stop();
     await b.stop();
     await sleep(90);
@@ -310,6 +334,98 @@ describe('UT-M1-04 TcpTransport', () => {
     await waitUntil(() => listener1.length === 1 && listener2.length === 1);
     expect(listener1).toEqual([{ from: 1, env: valid }]);
     expect(listener2).toEqual([{ from: 1, env: valid }]);
+  });
+
+  it('UT-M1-04 a throwing onMessage handler neither skips later handlers nor escapes the socket callback', async () => {
+    const handlerErrors: unknown[] = [];
+    const b = track(
+      new TcpTransport({
+        selfId: 2,
+        rpcPort: 0,
+        peers: [],
+        faultInjector: new FaultInjector({ selfId: 2 }),
+        onHandlerError: (err) => handlerErrors.push(err),
+      }),
+    );
+    await b.start();
+    const after: Envelope[] = [];
+    b.onMessage(() => {
+      throw new Error('bad handler');
+    });
+    b.onMessage((_from, env) => after.push(env));
+
+    const a = track(
+      new TcpTransport({
+        selfId: 1,
+        rpcPort: 0,
+        peers: [{ id: 2, host: '127.0.0.1', rpcPort: b.boundPort() }],
+        faultInjector: new FaultInjector({ selfId: 1 }),
+      }),
+    );
+    await a.start();
+    a.send(2, makeEnvelope(1, 1));
+    a.send(2, makeEnvelope(1, 2));
+
+    await waitUntil(() => after.length === 2);
+    expect(after.map((e) => e.lamport)).toEqual([1, 2]);
+    expect(handlerErrors).toEqual([new Error('bad handler'), new Error('bad handler')]);
+  });
+
+  it('UT-M1-04 reconnect backoff doubles up to maxBackoffMs and resets after a successful connect', async () => {
+    const portB = await allocateEphemeralPort();
+    const delays: number[] = [];
+    const a = track(
+      new TcpTransport({
+        selfId: 1,
+        rpcPort: 0,
+        peers: [{ id: 2, host: '127.0.0.1', rpcPort: portB }],
+        faultInjector: new FaultInjector({ selfId: 1 }),
+        initialBackoffMs: 5,
+        maxBackoffMs: 40,
+        onReconnectScheduled: (peer, delayMs) => {
+          if (peer === 2) delays.push(delayMs);
+        },
+      }),
+    );
+    await a.start();
+    await waitUntil(() => delays.length >= 6);
+    expect(delays.slice(0, 6)).toEqual([5, 10, 20, 40, 40, 40]);
+
+    const b = track(new TcpTransport({ selfId: 2, rpcPort: portB, peers: [], faultInjector: new FaultInjector({ selfId: 2 }) }));
+    await b.start();
+    await waitUntil(() => a.isConnected(2));
+
+    const before = delays.length;
+    await b.stop();
+    await waitUntil(() => delays.length > before);
+    expect(delays[before]).toBe(5);
+  });
+
+  it('UT-M1-04 keeps only the newest maxQueuedFrames frames for an offline peer', async () => {
+    const portB = await allocateEphemeralPort();
+    const a = track(
+      new TcpTransport({
+        selfId: 1,
+        rpcPort: 0,
+        peers: [{ id: 2, host: '127.0.0.1', rpcPort: portB }],
+        faultInjector: new FaultInjector({ selfId: 1 }),
+        initialBackoffMs: 5,
+        maxBackoffMs: 20,
+        maxQueuedFrames: 3,
+      }),
+    );
+    await a.start();
+    for (let i = 1; i <= 10; i++) a.send(2, makeEnvelope(1, i));
+
+    const received: Envelope[] = [];
+    const b = track(new TcpTransport({ selfId: 2, rpcPort: portB, peers: [], faultInjector: new FaultInjector({ selfId: 2 }) }));
+    b.onMessage((_from, env) => received.push(env));
+    await b.start();
+
+    await waitUntil(() => received.length >= 3);
+    a.send(2, makeEnvelope(1, 11));
+    await waitUntil(() => received.length >= 4);
+    expect(received.map((e) => e.lamport)).toEqual([8, 9, 10, 11]);
   });
 
   it('UT-M1-04 handles lifecycle edge cases cleanly without leaking handles', async () => {
