@@ -1,9 +1,11 @@
 import type { LogicalClock } from '../shared/ports/clock.port';
 import type { TransportPort } from '../shared/ports/transport.port';
 import type { Envelope, MessageType, NodeId } from '../shared/types/envelope';
+import { RequestIds } from './request-ids';
 import { REPLY_TYPE_MAP } from './rpc-server';
 import type { TermGate } from './term-gate';
 
+export { RequestIds } from './request-ids';
 export { RpcServer, type RpcServerOptions, type TermGuard } from './rpc-server';
 export { TermGate } from './term-gate';
 
@@ -36,8 +38,8 @@ export interface RpcClientOptions {
   /** The gate shared with this node's RpcServer; a reply with a higher term raises the term through it (FR-M3-05). */
   termGate: TermGate;
   scheduler?: RpcScheduler;
-  /** Distinguishes this client's requestIds from an earlier run's (default: start time, base 36). */
-  incarnation?: string;
+  /** The requestId source shared with this node's RpcServer (default: a new one for `selfId`). */
+  requestIds?: RequestIds;
 }
 
 interface PendingCall {
@@ -57,10 +59,9 @@ export class RpcClient {
   private readonly transport: TransportPort;
   private readonly clock: LogicalClock;
   private readonly termGate: TermGate;
-  private readonly incarnation: string;
+  private readonly requestIds: RequestIds;
   private readonly scheduler: RpcScheduler;
   private readonly pending = new Map<string, PendingCall>();
-  private seq = 0;
   private closed = false;
 
   constructor(options: RpcClientOptions) {
@@ -68,7 +69,7 @@ export class RpcClient {
     this.transport = options.transport;
     this.clock = options.clock;
     this.termGate = options.termGate;
-    this.incarnation = options.incarnation ?? Date.now().toString(36);
+    this.requestIds = options.requestIds ?? new RequestIds(options.selfId);
     this.scheduler = options.scheduler ?? {
       setTimeout: (cb, ms) => globalThis.setTimeout(cb, ms),
       clearTimeout: (h) => globalThis.clearTimeout(h as ReturnType<typeof setTimeout>),
@@ -90,7 +91,7 @@ export class RpcClient {
       return Promise.reject(new Error('RpcClient is closed'));
     }
 
-    const requestId = this.nextRequestId();
+    const requestId = this.requestIds.next();
     const env: Envelope<TReq> = {
       type,
       term: this.termGate.currentTerm(),
@@ -137,7 +138,7 @@ export class RpcClient {
       term: this.termGate.currentTerm(),
       lamport: this.clock.tick(),
       senderId: this.selfId,
-      requestId: this.nextRequestId(),
+      requestId: this.requestIds.next(),
       payload,
     };
     this.transport.send(to, env);
@@ -151,10 +152,6 @@ export class RpcClient {
       entry.reject(new Error('RpcClient closed'));
     }
     this.pending.clear();
-  }
-
-  private nextRequestId(): string {
-    return `${this.selfId}-${this.incarnation}-${++this.seq}`;
   }
 
   private async handleReply(from: NodeId, env: Envelope): Promise<void> {

@@ -13,7 +13,14 @@ import type {
 import { NotLeaderError } from '../../../src/shared/ports/action-log.port';
 import { FaultInjector } from '../../../src/transport/fault-injector';
 import { InMemoryNetwork, InMemoryTransport } from '../../../src/transport/in-memory-transport';
-import { RpcClient, RpcServer as RpcServerReexport, RpcTimeout, RpcTimeoutError } from '../../../src/transport/rpc';
+import {
+  RequestIds as RequestIdsReexport,
+  RpcClient,
+  RpcServer as RpcServerReexport,
+  RpcTimeout,
+  RpcTimeoutError,
+} from '../../../src/transport/rpc';
+import { RequestIds } from '../../../src/transport/request-ids';
 import { RpcServer, type TermGuard } from '../../../src/transport/rpc-server';
 import { TermGate } from '../../../src/transport/term-gate';
 import { ElectionStub, ForwardStub, ReplicationStub } from '../../../src/transport/stubs';
@@ -100,13 +107,14 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
       },
     };
     const termGate = new TermGate(termGuard);
+    const requestIds = new RequestIds(id, 'a');
 
     const client = new RpcClient({
       selfId: id,
       transport,
       clock,
       termGate,
-      incarnation: 'a',
+      requestIds,
     });
     clients.push(client);
 
@@ -115,6 +123,7 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
       transport,
       clock,
       termGate,
+      requestIds,
       onHandlerError: options?.onHandlerError,
     });
 
@@ -153,11 +162,13 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
     const res2 = await p2;
     expect(res2.payload).toEqual({ echo: 2 });
     expect(res2.replyTo).toBe('1-a-2');
+    expect(res2.requestId).toBe('2-a-1');
 
     await jest.advanceTimersByTimeAsync(100);
     const res1 = await p1;
     expect(res1.payload).toEqual({ echo: 1 });
     expect(res1.replyTo).toBe('1-a-1');
+    expect(res1.requestId).toBe('2-a-2');
 
     expect(seenRequestIds).toEqual(['1-a-1', '1-a-2']);
     expect(n1.clock.ticks).toBe(2);
@@ -185,6 +196,7 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
     await assertion;
     expect(RpcTimeout).toBe(RpcTimeoutError);
     expect(RpcServerReexport).toBe(RpcServer);
+    expect(RequestIdsReexport).toBe(RequestIds);
 
     // The late reply arrives: nothing resolves or throws, but it still counts as a Lamport receive.
     const clockBeforeLate = n1.clock.now();
@@ -600,6 +612,28 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
     await jest.advanceTimersByTimeAsync(10);
     expect((await current).payload).toEqual({ ok: true });
     expect(prepared).toEqual([5]);
+  });
+
+  it('UT-M1-02 requests and replies of one node draw from one RequestIds: ${selfId}-${incarnation}-${seq}', async () => {
+    const n1 = await createNode(1, { term: 1 });
+    const n2 = await createNode(2, { term: 1 });
+    n1.server.register<Record<string, never>, WhoIsGMReply>('WhoIsGM', () => ({ leaderId: 1, term: 1 }));
+    n2.server.register<Record<string, never>, WhoIsGMReply>('WhoIsGM', () => ({ leaderId: 2, term: 1 }));
+
+    const first = n1.client.call<Record<string, never>, WhoIsGMReply>(2, 'WhoIsGM', {}, 500);
+    await jest.advanceTimersByTimeAsync(10);
+    expect((await first).requestId).toBe('2-a-1'); // n2's reply
+    const second = n2.client.call<Record<string, never>, WhoIsGMReply>(1, 'WhoIsGM', {}, 500);
+    await jest.advanceTimersByTimeAsync(10);
+    const reply = await second;
+    expect(reply.replyTo).toBe('2-a-2'); // n2's next request continues the same sequence
+    expect(reply.requestId).toBe('1-a-2'); // n1 sent request 1-a-1 before
+
+    // Default incarnation: start time in base 36, so a restarted node does not repeat earlier ids.
+    jest.setSystemTime(new Date('2026-12-09T00:00:00Z'));
+    const fresh = new RequestIds(3);
+    const incarnation = Date.now().toString(36);
+    expect([fresh.next(), fresh.next()]).toEqual([`3-${incarnation}-1`, `3-${incarnation}-2`]);
   });
 
   it('UT-M1-02 a call settles only on the callee\'s reply of the expected type', async () => {
