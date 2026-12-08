@@ -1,5 +1,4 @@
 import type { MetaStore } from './meta-store';
-import type { ClusterConfig } from './cluster-config';
 import type { ElectionTimer } from './election-timer';
 import type { LogStore } from '../replication/log-store';
 import type { Role } from '../shared/types/status';
@@ -8,7 +7,6 @@ import type { RoleInfo } from '../shared/ports/action-log.port';
 
 /** Dependencies required by `ConsensusModule`. */
 export type ConsensusDeps = {
-  config: ClusterConfig;
   meta: MetaStore;
   log: LogStore;
   timer: ElectionTimer;
@@ -31,7 +29,6 @@ export function isLogAtLeastAsUpToDate(
  * Core Raft election and term-rule state machine (`RequestVote` handling and higher-term step-down).
  */
 export class ConsensusModule {
-  private readonly config: ClusterConfig;
   private readonly meta: MetaStore;
   private readonly log: LogStore;
   private readonly timer: ElectionTimer;
@@ -43,7 +40,6 @@ export class ConsensusModule {
   private voteMutex: Promise<void> = Promise.resolve();
 
   constructor(deps: ConsensusDeps) {
-    this.config = deps.config;
     this.meta = deps.meta;
     this.log = deps.log;
     this.timer = deps.timer;
@@ -114,6 +110,11 @@ export class ConsensusModule {
     });
   }
 
+  /**
+   * Persists the higher term (votedFor cleared) and steps down to BACKUP. The election timer is not
+   * touched here: it keeps running in every role (a GM also uses it for check-quorum, QB-05c/d),
+   * so a demoted node still times out and can stand for election again.
+   */
   private async applyHigherTerm(term: number): Promise<boolean> {
     if (term <= this.meta.currentTerm) {
       return false;

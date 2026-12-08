@@ -1,29 +1,11 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ClusterConfig, type RawClusterConfig } from '../../../src/cluster/cluster-config';
 import { ConsensusModule, isLogAtLeastAsUpToDate } from '../../../src/cluster/consensus';
 import { ElectionTimer, type TimerHandle, type TimerScheduler } from '../../../src/cluster/election-timer';
 import { MetaStore, type FsOps, type MetaFileHandle } from '../../../src/cluster/meta-store';
 import { LogStore } from '../../../src/replication/log-store';
 import type { LogEntry, RoleInfo } from '../../../src/shared/ports/action-log.port';
-
-function makeRawConfig(selfId = 1): { config: ClusterConfig; selfId: number } {
-  const raw: RawClusterConfig = {
-    heartbeatMs: 300,
-    electionTimeoutMs: [1500, 3000],
-    rpcTimeoutMs: 500,
-    phaseDeadlineMs: { NIGHT: 30000, DAY: 60000 },
-    nodes: [
-      { id: 1, host: 'n1', wsPort: 3001, rpcPort: 4001, adminPort: 5001 },
-      { id: 2, host: 'n2', wsPort: 3002, rpcPort: 4002, adminPort: 5002 },
-      { id: 3, host: 'n3', wsPort: 3003, rpcPort: 4003, adminPort: 5003 },
-      { id: 4, host: 'n4', wsPort: 3004, rpcPort: 4004, adminPort: 5004 },
-      { id: 5, host: 'n5', wsPort: 3005, rpcPort: 4005, adminPort: 5005 },
-    ],
-  };
-  return { config: ClusterConfig.fromObject(raw, selfId), selfId };
-}
 
 function makeLogEntry(offset: number, term: number): LogEntry<'NoOp'> {
   return {
@@ -129,11 +111,10 @@ function createDeferredFsMock(): {
 describe('ConsensusModule RequestVote & Log Comparison', () => {
   const tempDirs: string[] = [];
 
-  async function createHarness(opts?: { useMockFs?: boolean; selfId?: number }) {
+  async function createHarness(opts?: { useMockFs?: boolean }) {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wolfnet-consensus-'));
     tempDirs.push(dir);
 
-    const { config } = makeRawConfig(opts?.selfId ?? 1);
     const mockFs = opts?.useMockFs ? createDeferredFsMock() : undefined;
     const meta = new MetaStore(dir, mockFs?.fsOps);
     await meta.load();
@@ -149,8 +130,8 @@ describe('ConsensusModule RequestVote & Log Comparison', () => {
       scheduler: fakeClock.scheduler,
     });
 
-    const consensus = new ConsensusModule({ config, meta, log, timer });
-    return { dir, config, meta, log, timer, fakeClock, mockFs, consensus };
+    const consensus = new ConsensusModule({ meta, log, timer });
+    return { dir, meta, log, timer, fakeClock, mockFs, consensus };
   }
 
   afterEach(async () => {
@@ -181,6 +162,17 @@ describe('ConsensusModule RequestVote & Log Comparison', () => {
       expect(res).toEqual({ term: 5, reply: { granted: false } });
       expect(consensus.currentTerm()).toBe(5);
       expect(meta.votedFor).toBe(2);
+      expect(fakeClock.scheduledCount()).toBe(scheduledBefore);
+      expect(changes).toEqual([]);
+
+      // The stale term alone must reject: votedFor is free (or already this candidate) and the log is up to date.
+      for (const votedFor of [null, 3]) {
+        await meta.save({ currentTerm: 5, votedFor });
+        const stale = await consensus.handleRequestVote(4, { candidateId: 3, lastLogTerm: 10, lastLogOffset: 100 });
+        expect(stale).toEqual({ term: 5, reply: { granted: false } });
+        expect(meta.currentTerm).toBe(5);
+        expect(meta.votedFor).toBe(votedFor);
+      }
       expect(fakeClock.scheduledCount()).toBe(scheduledBefore);
       expect(changes).toEqual([]);
     });
@@ -295,7 +287,7 @@ describe('ConsensusModule RequestVote & Log Comparison', () => {
     });
 
     it('UT-M3-01-05 higher term steps down to BACKUP, clears votedFor, fsyncs, emits onRoleChanged, and evaluates candidate in new term', async () => {
-      const { dir, meta, log, mockFs, consensus } = await createHarness({ useMockFs: true });
+      const { meta, log, mockFs, consensus } = await createHarness({ useMockFs: true });
       await meta.save({ currentTerm: 2, votedFor: 3 });
       await log.append([makeLogEntry(1, 2)]);
 
@@ -354,7 +346,6 @@ describe('ConsensusModule RequestVote & Log Comparison', () => {
       expect(consensus.currentTerm()).toBe(7);
       expect(meta.votedFor).toBeNull();
       expect(roleEvents).toHaveLength(3);
-      expect(dir.length).toBeGreaterThan(0);
     });
   });
 
