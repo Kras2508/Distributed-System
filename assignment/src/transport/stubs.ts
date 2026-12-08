@@ -64,20 +64,21 @@ export class ReplicationStub {
 export class ForwardStub implements ForwardPort {
   constructor(private readonly rpc: RpcClient) {}
 
-  /** Forwards a proposed command to `to`; converts RPC timeouts into `{ ok: false, reason: 'TIMEOUT' }`. */
+  /**
+   * Forwards a proposed command to `to`. Never rejects (ForwardPort): any failure to get a reply (timeout,
+   * client closed, term step failed) is `{ ok: false, reason: 'TIMEOUT' }`, so the caller retries with
+   * the same requestId and the GM deduplicates it.
+   */
   async forward(to: NodeId, cmd: ForwardArgs, timeoutMs: number): Promise<ForwardReply> {
     try {
       const env = await this.rpc.call<ForwardArgs, ForwardReply>(to, 'Forward', cmd, timeoutMs);
       return env.payload;
-    } catch (err) {
-      if (err instanceof RpcTimeoutError) {
-        return { ok: false, reason: 'TIMEOUT' };
-      }
-      throw err;
+    } catch {
+      return { ok: false, reason: 'TIMEOUT' };
     }
   }
 
-  /** Queries `ask` for the current GM; returns `null` if the RPC times out. */
+  /** Queries `ask` for the current GM; `null` if no reply arrives (timeout or any other failure). Never rejects. */
   async whoIsGM(ask: NodeId, timeoutMs: number): Promise<WhoIsGMReply | null> {
     try {
       const env = await this.rpc.call<Record<string, never>, WhoIsGMReply>(
@@ -87,11 +88,8 @@ export class ForwardStub implements ForwardPort {
         timeoutMs,
       );
       return env.payload;
-    } catch (err) {
-      if (err instanceof RpcTimeoutError) {
-        return null;
-      }
-      throw err;
+    } catch {
+      return null;
     }
   }
 }

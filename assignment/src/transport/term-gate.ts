@@ -19,11 +19,6 @@ export class TermGate implements TermGuard {
     this.guard = guard;
   }
 
-  /** Returns `guard` if it is already a gate, otherwise wraps it in a new one. */
-  static of(guard: TermGuard): TermGate {
-    return guard instanceof TermGate ? guard : new TermGate(guard);
-  }
-
   currentTerm(): number {
     return this.guard.currentTerm();
   }

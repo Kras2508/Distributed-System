@@ -33,7 +33,6 @@ export interface RpcClientOptions {
   selfId: NodeId;
   transport: TransportPort;
   clock: LogicalClock;
-  getTerm: () => number;
   /** The gate shared with this node's RpcServer; a reply with a higher term raises the term through it (FR-M3-05). */
   termGate: TermGate;
   scheduler?: RpcScheduler;
@@ -57,7 +56,6 @@ export class RpcClient {
   private readonly selfId: NodeId;
   private readonly transport: TransportPort;
   private readonly clock: LogicalClock;
-  private readonly getTerm: () => number;
   private readonly termGate: TermGate;
   private readonly incarnation: string;
   private readonly scheduler: RpcScheduler;
@@ -69,7 +67,6 @@ export class RpcClient {
     this.selfId = options.selfId;
     this.transport = options.transport;
     this.clock = options.clock;
-    this.getTerm = options.getTerm;
     this.termGate = options.termGate;
     this.incarnation = options.incarnation ?? Date.now().toString(36);
     this.scheduler = options.scheduler ?? {
@@ -96,7 +93,7 @@ export class RpcClient {
     const requestId = this.nextRequestId();
     const env: Envelope<TReq> = {
       type,
-      term: this.getTerm(),
+      term: this.termGate.currentTerm(),
       lamport: this.clock.tick(),
       senderId: this.selfId,
       requestId,
@@ -137,7 +134,7 @@ export class RpcClient {
     }
     const env: Envelope<TReq> = {
       type,
-      term: this.getTerm(),
+      term: this.termGate.currentTerm(),
       lamport: this.clock.tick(),
       senderId: this.selfId,
       requestId: this.nextRequestId(),
@@ -167,20 +164,21 @@ export class RpcClient {
     // Every received message is a Lamport receive event, even a late or unknown reply whose payload is dropped.
     this.clock.onReceive(env.lamport);
     const entry = this.pending.get(env.replyTo);
-    // Only the callee's reply of the expected type settles the call; anything else is dropped.
-    if (!entry || entry.to !== from || entry.replyType !== env.type) {
-      return;
+    // Only the callee's reply of the expected type settles the call; any other payload is dropped.
+    const match = entry !== undefined && entry.to === from && entry.replyType === env.type ? entry : undefined;
+    if (match) {
+      this.pending.delete(env.replyTo);
+      this.scheduler.clearTimeout(match.timer);
     }
-    this.pending.delete(env.replyTo);
-    this.scheduler.clearTimeout(entry.timer);
 
     try {
-      if (env.term > this.getTerm()) {
+      // The term rule applies to every reply received (FR-M3-05): late, notify() or unmatched replies too.
+      if (env.term > this.termGate.currentTerm()) {
         await this.termGate.onHigherTerm(env.term);
       }
-      entry.resolve(env as Envelope<never>);
+      match?.resolve(env as Envelope<never>);
     } catch (err) {
-      entry.reject(err);
+      match?.reject(err);
     }
   }
 }

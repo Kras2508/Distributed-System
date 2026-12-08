@@ -105,7 +105,6 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
       selfId: id,
       transport,
       clock,
-      getTerm: () => term,
       termGate,
       incarnation: 'a',
     });
@@ -115,7 +114,7 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
       selfId: id,
       transport,
       clock,
-      termGuard: termGate,
+      termGate,
       onHandlerError: options?.onHandlerError,
     });
 
@@ -543,6 +542,66 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
     expect(n1.getTerm()).toBe(8);
   });
 
+  it('UT-M1-02 a higher term in a late, notify() or unmatched reply still raises the term (FR-M3-05)', async () => {
+    const fi4 = new FaultInjector({ selfId: 4, seed: 1 });
+    const n1 = await createNode(1, { term: 3 });
+    const n2 = await createNode(2, { term: 4 });
+    const n3 = await createNode(3, { term: 2 });
+    const n4 = await createNode(4, { term: 6, faultInjector: fi4 });
+    n2.server.register<AppendEntriesArgs, AppendEntriesReply>('AppendEntries', () => ({ success: true, lastOffset: 0 }));
+    n4.server.register<Record<string, never>, WhoIsGMReply>('WhoIsGM', () => ({ leaderId: 4, term: 6 }));
+
+    // notify() heartbeat: no pending call, but n2's term-4 reply (a stale-term rejection) still counts.
+    n1.client.notify<AppendEntriesArgs>(2, 'AppendEntries', { leaderId: 1, prevTerm: 0, prevOffset: 0, entries: [], commitOffset: 0 });
+    await jest.advanceTimersByTimeAsync(10);
+    expect(n1.getTerm()).toBe(4);
+
+    // A reply arriving after its call timed out: the payload is dropped, the term is not.
+    fi4.setDelay(100);
+    const late = n1.client.call<Record<string, never>, WhoIsGMReply>(4, 'WhoIsGM', {}, 20);
+    const lateTimeout = expect(late).rejects.toThrow(RpcTimeoutError);
+    await jest.advanceTimersByTimeAsync(30);
+    await lateTimeout;
+    expect(n1.getTerm()).toBe(4);
+    await jest.advanceTimersByTimeAsync(200);
+    expect(n1.getTerm()).toBe(6);
+
+    // A reply that matches no call (wrong replyTo) with a higher term also raises it.
+    n3.transport.send(1, {
+      type: 'WhoIsGMReply',
+      term: 9,
+      lamport: 1,
+      senderId: 3,
+      requestId: '3-x-1',
+      replyTo: '1-unknown',
+      payload: { leaderId: 3, term: 9 },
+    });
+    await jest.advanceTimersByTimeAsync(10);
+    expect(n1.termHistory).toEqual([3, 4, 6, 9]);
+  });
+
+  it('UT-M1-02 Stats 2PC requests from a lower term are dropped without reaching the handler', async () => {
+    const n1 = await createNode(1, { term: 2 });
+    const n2 = await createNode(2, { term: 5 });
+    const prepared: number[] = [];
+    n2.server.register<{ txId: string }, { ok: boolean }>('StatsPrepare', (_from, env) => {
+      prepared.push(env.term);
+      return { ok: true };
+    });
+
+    const stale = n1.client.call<{ txId: string }, { ok: boolean }>(2, 'StatsPrepare', { txId: 't1' }, 50);
+    const staleTimeout = expect(stale).rejects.toThrow(RpcTimeoutError);
+    await jest.advanceTimersByTimeAsync(60);
+    await staleTimeout;
+    expect(prepared).toEqual([]);
+
+    n1.setTerm(5);
+    const current = n1.client.call<{ txId: string }, { ok: boolean }>(2, 'StatsPrepare', { txId: 't2' }, 50);
+    await jest.advanceTimersByTimeAsync(10);
+    expect((await current).payload).toEqual({ ok: true });
+    expect(prepared).toEqual([5]);
+  });
+
   it('UT-M1-02 a call settles only on the callee\'s reply of the expected type', async () => {
     const n1 = await createNode(1, { term: 2 });
     const n2 = await createNode(2, { term: 2 });
@@ -656,12 +715,16 @@ describe('UT-M1-02 RpcClient, RpcServer & Typed Stubs', () => {
     expect(await timeoutForward).toEqual({ ok: false, reason: 'TIMEOUT' });
     expect(await timeoutWho).toBeNull();
 
-    // Non-timeout error (e.g., RpcClient closed) rethrows
+    // ForwardPort: never rejects. Other failures (here the client closing mid-call) read like a timeout.
     fi2.heal();
     const closedForward = stub.forward(2, { type: 'NoOp', requestId: 'cmd-3', payload: {} }, 500);
     const closedWho = stub.whoIsGM(2, 500);
     n1.client.close();
-    await expect(closedForward).rejects.toThrow('RpcClient closed');
-    await expect(closedWho).rejects.toThrow('RpcClient closed');
+    expect(await closedForward).toEqual({ ok: false, reason: 'TIMEOUT' });
+    expect(await closedWho).toBeNull();
+    expect(await stub.forward(2, { type: 'NoOp', requestId: 'cmd-4', payload: {} }, 500)).toEqual({
+      ok: false,
+      reason: 'TIMEOUT',
+    });
   });
 });

@@ -9,7 +9,7 @@ import type {
   NodeId,
   RequestVoteReply,
 } from '../shared/types/envelope';
-import { TermGate, type TermGuard } from './term-gate';
+import type { TermGate } from './term-gate';
 
 export type { TermGuard } from './term-gate';
 
@@ -18,13 +18,13 @@ export interface RpcServerOptions {
   selfId: NodeId;
   transport: TransportPort;
   clock: LogicalClock;
-  /** Pass the TermGate shared with this node's RpcClient; a plain TermGuard gets a gate of its own. */
-  termGuard: TermGuard;
+  /** The TermGate shared with this node's RpcClient (one gate per node). */
+  termGate: TermGate;
   /** Observes a handler or onHigherTerm failure (for logging); the request still gets a reply where one is defined. */
   onHandlerError?: (err: unknown, env: Envelope) => void;
 }
 
-/** A reply payload stamped with the term at which it was decided. */
+/** A reply payload stamped with the term at which it was decided; an `undefined` payload sends nothing. */
 interface TermedPayload {
   term: number;
   payload: unknown;
@@ -41,9 +41,18 @@ export const REPLY_TYPE_MAP: Partial<Record<MessageType, MessageType>> = {
   StatsDecision: 'StatsDecisionReply',
 };
 
+/**
+ * Requests fenced by term (FR-M3-05): a lower term is rejected with this payload (`undefined` = dropped
+ * without a reply) and the request is decided inside its TermGate step. Forward and WhoIsGM are not
+ * fenced on purpose: they carry no term-scoped decision, and a node with a stale term must still be
+ * able to forward a client command or ask who the GM is (the GM re-checks its own role on propose).
+ */
 const TERM_FENCED_REJECTIONS: Partial<Record<MessageType, () => unknown>> = {
   RequestVote: (): RequestVoteReply => ({ granted: false }),
   AppendEntries: (): AppendEntriesReply => ({ success: false, lastOffset: 0 }),
+  // Stats 2PC messages come from the GM: a deposed GM's prepare/decision is ignored.
+  StatsPrepare: () => undefined,
+  StatsDecision: () => undefined,
 };
 
 /**
@@ -76,7 +85,7 @@ export class RpcServer {
     this.selfId = options.selfId;
     this.transport = options.transport;
     this.clock = options.clock;
-    this.termGate = TermGate.of(options.termGuard);
+    this.termGate = options.termGate;
     this.onHandlerError = options.onHandlerError;
 
     this.transport.onMessage((from, env) => {
@@ -114,10 +123,9 @@ export class RpcServer {
       if (reply === null) reply = await this.invoke(handler, from, env);
     } catch (err) {
       this.onHandlerError?.(err, env);
-      const payload = FAILURE_REPLIES[env.type]?.(err);
-      if (payload === undefined) return;
-      reply = { term: this.termGate.currentTerm(), payload };
+      reply = { term: this.termGate.currentTerm(), payload: FAILURE_REPLIES[env.type]?.(err) };
     }
+    if (reply.payload === undefined) return;
     this.sendReply(from, replyType, env.requestId, reply);
   }
 
