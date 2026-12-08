@@ -9,6 +9,7 @@ import type {
   NodeId,
   RequestVoteReply,
 } from '../shared/types/envelope';
+import { RequestIds } from './request-ids';
 import type { TermGate } from './term-gate';
 
 export type { TermGuard } from './term-gate';
@@ -20,6 +21,8 @@ export interface RpcServerOptions {
   clock: LogicalClock;
   /** The TermGate shared with this node's RpcClient (one gate per node). */
   termGate: TermGate;
+  /** The requestId source shared with this node's RpcClient, so replies and requests never share an id (default: a new one). */
+  requestIds?: RequestIds;
   /** Observes a handler or onHigherTerm failure (for logging); the request still gets a reply where one is defined. */
   onHandlerError?: (err: unknown, env: Envelope) => void;
 }
@@ -79,7 +82,7 @@ export class RpcServer {
   private readonly termGate: TermGate;
   private readonly onHandlerError?: (err: unknown, env: Envelope) => void;
   private readonly handlers = new Map<MessageType, RpcHandler>();
-  private seq = 0;
+  private readonly requestIds: RequestIds;
 
   constructor(options: RpcServerOptions) {
     this.selfId = options.selfId;
@@ -87,6 +90,7 @@ export class RpcServer {
     this.clock = options.clock;
     this.termGate = options.termGate;
     this.onHandlerError = options.onHandlerError;
+    this.requestIds = options.requestIds ?? new RequestIds(options.selfId);
 
     this.transport.onMessage((from, env) => {
       void this.handleRequest(from, env);
@@ -156,7 +160,7 @@ export class RpcServer {
       term: reply.term,
       lamport: this.clock.tick(),
       senderId: this.selfId,
-      requestId: `${this.selfId}-${++this.seq}`,
+      requestId: this.requestIds.next(),
       replyTo,
       payload: reply.payload,
     };

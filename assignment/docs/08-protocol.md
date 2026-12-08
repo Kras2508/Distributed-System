@@ -28,7 +28,9 @@ interface Envelope<P = unknown> {
 ```
 
 **`requestId` của RPC giữa node** có dạng `${senderId}-${incarnation}-${seq}`:
-`incarnation` là thời điểm tiến trình khởi động (base 36), `seq` tăng dần trong một lần chạy. Nhờ có `incarnation`,
+`incarnation` là thời điểm tiến trình khởi động (base 36), `seq` tăng dần trong một lần chạy. Request (RpcClient)
+và reply (RpcServer) của một node lấy chung một dãy `seq` (một `RequestIds` cho mỗi node), nên mọi envelope node đó
+gửi đều có `requestId` riêng. Nhờ có `incarnation`,
 một reply muộn gửi cho lần chạy **trước** của node (trước khi restart) không khớp nhầm với request mới có cùng `seq`.
 `requestId` của **lệnh client** (Forward, `ProposedEntry.requestId`) là chuyện khác: client tự đặt và giữ nguyên
 khi retry, GM dedup theo nó (docs/05).
@@ -36,7 +38,8 @@ khi retry, GM dedup theo nó (docs/05).
 **Quy tắc term (FR-M3-05), áp dụng ở RpcServer trước khi gọi handler:**
 - Chỉ các message mang quyết định gắn với term mới bị **fence**: `RequestVote`, `AppendEntries`, `StatsPrepare`,
   `StatsDecision`. Nếu `env.term < currentTerm` thì handler không chạy. RequestVote/AppendEntries nhận ngay reply
-  `{granted/success: false, term: currentTerm}`; Stats* từ GM cũ thì bị bỏ, không reply.
+  có `Envelope.term = currentTerm` và payload `{granted: false}` / `{success: false, lastOffset: 0}`: term nằm ở
+  `Envelope.term` của reply, **không** nằm trong payload. Stats* từ GM cũ thì bị bỏ, không reply.
 - `Forward` và `WhoIsGM` **không** bị fence: chúng không mang quyết định theo term, và node có term cũ vẫn phải
   forward được lệnh và hỏi được GM. GM tự kiểm vai trò của mình khi `propose` (ADR-18).
 - `env.term > currentTerm` (ở **mọi** loại message, kể cả reply, reply muộn và reply của `notify`) →

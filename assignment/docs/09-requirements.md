@@ -36,7 +36,7 @@
 | FR-M3-02 | Mỗi node bỏ tối đa 1 phiếu mỗi term; term và votedFor được fsync trước khi trả lời | Must | P4 |
 | FR-M3-03 | Chỉ bỏ phiếu cho candidate có (lastLogTerm, lastLogOffset) ≥ của mình | Must | P5 |
 | FR-M3-04 | Candidate thành GM khi có ≥ ⌊N/2⌋ + 1 phiếu trong cùng term | Must | P3, P4 |
-| FR-M3-05 | Mọi node từ chối message có term nhỏ hơn và trả về term hiện tại; thấy term lớn hơn thì về Backup | Must | P4 |
+| FR-M3-05 | Chỉ `RequestVote`/`AppendEntries`/`StatsPrepare`/`StatsDecision` có term nhỏ hơn bị từ chối (reply mang term hiện tại ở `Envelope.term`; Stats* thì bỏ, không reply); `Forward`/`WhoIsGM` không bị từ chối theo term (ADR-18). Thấy term lớn hơn ở bất kỳ message nào (kể cả reply) thì lưu term mới và về Backup | Must | P4 |
 | FR-M3-06 | GM mới commit một entry NoOp của term mình trước khi phục vụ client | Must | P5 |
 | FR-M3-07 | GM không nghe được đa số trong một election timeout thì tự hạ cấp; phía thiểu số trả "đang chờ" | Must | P4 |
 
