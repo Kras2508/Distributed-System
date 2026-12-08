@@ -3,6 +3,7 @@ import {
   type LogFetchFn,
 } from '../src/admin/log-merger';
 import {
+  DEFAULT_CONFIG_PATH,
   loadNodeEndpoints,
   readCliFlagValue,
   writeCliOutput,
@@ -10,15 +11,16 @@ import {
 
 export interface MergeLogsOptions {
   configPath?: string;
-  local?: boolean;
+  /** Use config/cluster.json (Docker-network hostnames) instead of the default config/cluster.local.json. */
+  docker?: boolean;
   fromOffset?: number;
   fetchFn?: LogFetchFn;
   write?: (s: string) => void;
 }
 
-interface ParsedMergeLogsArgs {
+export interface ParsedMergeLogsArgs {
   configPath?: string;
-  local: boolean;
+  docker: boolean;
   fromOffset: number;
   help: boolean;
 }
@@ -34,7 +36,7 @@ export async function runMergeLogs(opts?: MergeLogsOptions): Promise<string> {
     throw new RangeError(`Invalid fromOffset: ${fromOffset}`);
   }
 
-  const endpoints = loadNodeEndpoints(opts?.configPath, opts?.local);
+  const endpoints = loadNodeEndpoints(opts?.configPath, opts?.docker);
   const merger = new LogMerger();
   const timeline = await merger.fetchAndMerge(
     endpoints,
@@ -46,9 +48,10 @@ export async function runMergeLogs(opts?: MergeLogsOptions): Promise<string> {
   return output;
 }
 
-function parseMergeLogsArgs(argv: string[]): ParsedMergeLogsArgs {
+/** Parses `[--from n] [--config p] [--docker] [--help]`; `--from` must be an integer >= 0. */
+export function parseMergeLogsArgs(argv: string[]): ParsedMergeLogsArgs {
   let configPath: string | undefined;
-  let local = false;
+  let docker = false;
   let fromOffset = 0;
   let help = false;
 
@@ -56,8 +59,8 @@ function parseMergeLogsArgs(argv: string[]): ParsedMergeLogsArgs {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') {
       help = true;
-    } else if (arg === '--local') {
-      local = true;
+    } else if (arg === '--docker') {
+      docker = true;
     } else if (arg === '--config' || arg.startsWith('--config=')) {
       const parsed = readCliFlagValue(argv, i, '--config');
       configPath = parsed.value;
@@ -65,7 +68,7 @@ function parseMergeLogsArgs(argv: string[]): ParsedMergeLogsArgs {
     } else if (arg === '--from' || arg.startsWith('--from=')) {
       const parsed = readCliFlagValue(argv, i, '--from');
       const offset = Number(parsed.value);
-      if (!Number.isInteger(offset) || offset < 0) {
+      if (parsed.value.trim() === '' || !Number.isInteger(offset) || offset < 0) {
         throw new Error(`Invalid --from value: ${parsed.value}`);
       }
       fromOffset = offset;
@@ -75,12 +78,13 @@ function parseMergeLogsArgs(argv: string[]): ParsedMergeLogsArgs {
     }
   }
 
-  return { configPath, local, fromOffset, help };
+  return { configPath, docker, fromOffset, help };
 }
 
 function printUsage(): void {
   process.stdout.write(
-    'Usage: ts-node scripts/merge-logs.ts [--from <n>] [--config <path>] [--local]\n',
+    'Usage: ts-node scripts/merge-logs.ts [--from <n>] [--config <path>] [--docker]\n' +
+      `  default config: ${DEFAULT_CONFIG_PATH}; --docker uses config/cluster.json (inside the Docker network)\n`,
   );
 }
 
@@ -93,7 +97,7 @@ async function main(): Promise<void> {
 
   await runMergeLogs({
     configPath: args.configPath,
-    local: args.local,
+    docker: args.docker,
     fromOffset: args.fromOffset,
   });
 }

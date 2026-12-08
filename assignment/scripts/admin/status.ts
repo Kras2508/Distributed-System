@@ -19,7 +19,8 @@ interface RawClusterConfig {
 
 export interface StatusRunOptions {
   configPath?: string;
-  local?: boolean;
+  /** Use config/cluster.json (Docker-network hostnames) instead of the default config/cluster.local.json. */
+  docker?: boolean;
   color?: boolean;
   fetchFn?: StatusFetchFn;
   write?: (s: string) => void;
@@ -35,7 +36,7 @@ export type StatusCommand = 'status' | 'watch';
 export interface ParsedStatusCliArgs {
   command: StatusCommand;
   configPath?: string;
-  local: boolean;
+  docker: boolean;
   intervalMs?: number;
   color: boolean;
   help: boolean;
@@ -53,8 +54,12 @@ export function writeCliOutput(output: string): void {
   }
 }
 
-function resolveConfigPath(configPath?: string, local?: boolean): string {
-  const target = configPath ?? (local ? 'config/cluster.local.json' : 'config/cluster.json');
+/** Same default as `npm run admin` (scripts/admin/index.ts): the host-published ports in cluster.local.json. */
+export const DEFAULT_CONFIG_PATH = 'config/cluster.local.json';
+const DOCKER_CONFIG_PATH = 'config/cluster.json';
+
+function resolveConfigPath(configPath?: string, docker?: boolean): string {
+  const target = configPath ?? (docker ? DOCKER_CONFIG_PATH : DEFAULT_CONFIG_PATH);
   if (path.isAbsolute(target)) {
     return target;
   }
@@ -72,8 +77,8 @@ function resolveConfigPath(configPath?: string, local?: boolean): string {
 /**
  * Load node admin endpoints from a cluster configuration JSON file.
  */
-export function loadNodeEndpoints(configPath?: string, local?: boolean): NodeEndpoint[] {
-  const resolved = resolveConfigPath(configPath, local);
+export function loadNodeEndpoints(configPath?: string, docker?: boolean): NodeEndpoint[] {
+  const resolved = resolveConfigPath(configPath, docker);
   const rawText = fs.readFileSync(resolved, 'utf8');
   const parsed: unknown = JSON.parse(rawText);
 
@@ -96,7 +101,8 @@ export function loadNodeEndpoints(configPath?: string, local?: boolean): NodeEnd
     ) {
       throw new Error(`Invalid node entry at index ${idx} in ${resolved}`);
     }
-    // Same precedence as scripts/admin/index.ts so `status` and fault commands hit the same host.
+    // WOLFNET_ADMIN_HOST overrides the config host, as in scripts/admin/index.ts. Unlike there, an
+    // empty value counts as unset here, so `WOLFNET_ADMIN_HOST=` cannot produce `http://:port`.
     const configHost = typeof node.host === 'string' && node.host.length > 0 ? node.host : undefined;
     const host = process.env.WOLFNET_ADMIN_HOST || configHost || '127.0.0.1';
     return {
@@ -110,7 +116,7 @@ export function loadNodeEndpoints(configPath?: string, local?: boolean): NodeEnd
  * Fetch `/status` once across all configured nodes, render the status table, and write it.
  */
 export async function runStatus(opts?: StatusRunOptions): Promise<string> {
-  const endpoints = loadNodeEndpoints(opts?.configPath, opts?.local);
+  const endpoints = loadNodeEndpoints(opts?.configPath, opts?.docker);
   const table = new StatusTable();
   const rows = await table.fetchStatuses(endpoints, opts?.fetchFn ?? defaultFetch);
   const output = table.render(rows, { color: opts?.color });
@@ -130,7 +136,7 @@ export async function runWatch(opts?: WatchRunOptions): Promise<void> {
     return;
   }
 
-  const endpoints = loadNodeEndpoints(opts?.configPath, opts?.local);
+  const endpoints = loadNodeEndpoints(opts?.configPath, opts?.docker);
   const fetchFn = opts?.fetchFn ?? defaultFetch;
   const write = opts?.write ?? writeCliOutput;
   const table = new StatusTable();
@@ -181,7 +187,7 @@ export async function runWatch(opts?: WatchRunOptions): Promise<void> {
   }
 }
 
-/** Read a `--flag value` or `--flag=value` CLI argument. */
+/** Read a `--flag value` or `--flag=value` CLI argument; an empty value is an error in both forms. */
 export function readCliFlagValue(argv: string[], index: number, flag: string): { value: string; nextIndex: number } {
   const arg = argv[index];
   const eqPrefix = `${flag}=`;
@@ -193,17 +199,17 @@ export function readCliFlagValue(argv: string[], index: number, flag: string): {
     return { value, nextIndex: index };
   }
   const value = argv[index + 1];
-  if (value === undefined || value.startsWith('--')) {
+  if (value === undefined || value === '' || value.startsWith('--')) {
     throw new Error(`Missing value for ${flag}`);
   }
   return { value, nextIndex: index + 1 };
 }
 
-/** Parses `status|watch [--config p] [--local] [--interval ms] [--no-color] [--help]`. */
+/** Parses `status|watch [--config p] [--docker] [--interval ms] [--no-color] [--help]`. */
 export function parseStatusCliArgs(argv: string[]): ParsedStatusCliArgs {
   let command: StatusCommand | undefined;
   let configPath: string | undefined;
-  let local = false;
+  let docker = false;
   let intervalMs: number | undefined;
   let color = true;
   let help = false;
@@ -212,8 +218,8 @@ export function parseStatusCliArgs(argv: string[]): ParsedStatusCliArgs {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') {
       help = true;
-    } else if (arg === '--local') {
-      local = true;
+    } else if (arg === '--docker') {
+      docker = true;
     } else if (arg === '--no-color') {
       color = false;
     } else if (arg === '--config' || arg.startsWith('--config=')) {
@@ -223,7 +229,7 @@ export function parseStatusCliArgs(argv: string[]): ParsedStatusCliArgs {
     } else if (arg === '--interval' || arg.startsWith('--interval=')) {
       const parsed = readCliFlagValue(argv, i, '--interval');
       const ms = Number(parsed.value);
-      if (!Number.isFinite(ms) || ms <= 0) {
+      if (parsed.value.trim() === '' || !Number.isFinite(ms) || ms <= 0) {
         throw new Error(`Invalid --interval value: ${parsed.value}`);
       }
       intervalMs = ms;
@@ -240,7 +246,7 @@ export function parseStatusCliArgs(argv: string[]): ParsedStatusCliArgs {
   return {
     command: command ?? 'status',
     configPath,
-    local,
+    docker,
     intervalMs,
     color,
     help,
@@ -249,7 +255,8 @@ export function parseStatusCliArgs(argv: string[]): ParsedStatusCliArgs {
 
 function printUsage(): void {
   process.stdout.write(
-    'Usage: ts-node scripts/admin/status.ts [status|watch] [--config <path>] [--local] [--interval <ms>] [--no-color]\n',
+    'Usage: ts-node scripts/admin/status.ts [status|watch] [--config <path>] [--docker] [--interval <ms>] [--no-color]\n' +
+      `  default config: ${DEFAULT_CONFIG_PATH}; --docker uses ${DOCKER_CONFIG_PATH} (inside the Docker network)\n`,
   );
 }
 
@@ -263,14 +270,14 @@ async function main(): Promise<void> {
   if (args.command === 'watch') {
     await runWatch({
       configPath: args.configPath,
-      local: args.local,
+      docker: args.docker,
       intervalMs: args.intervalMs,
       color: args.color,
     });
   } else {
     await runStatus({
       configPath: args.configPath,
-      local: args.local,
+      docker: args.docker,
       color: args.color,
     });
   }
