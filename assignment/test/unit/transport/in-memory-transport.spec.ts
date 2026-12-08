@@ -253,7 +253,7 @@ describe('UT-M1-03 InMemoryNetwork & InMemoryTransport', () => {
     jest.advanceTimersByTime(100);
     expect(received.get(4)).toHaveLength(0);
 
-    // Custom scheduler (including synchronous immediate callback) works cleanly
+    // Custom scheduler that defers callbacks works cleanly
     const scheduled: Array<{ cb: () => void; ms: number }> = [];
     let cleared = 0;
     const customNet = new InMemoryNetwork(1, {
@@ -287,5 +287,51 @@ describe('UT-M1-03 InMemoryNetwork & InMemoryTransport', () => {
     n1.send(2, makeEnvelope(1, 12));
     customNet.stopAll();
     expect(cleared).toBe(1);
+
+    // A scheduler that runs the callback synchronously delivers at once and leaves no pending timer.
+    let syncCleared = 0;
+    const syncNet = new InMemoryNetwork(1, {
+      scheduler: {
+        setTimeout: (cb) => {
+          cb();
+          return 'sync-handle';
+        },
+        clearTimeout: () => {
+          syncCleared += 1;
+        },
+      },
+    });
+    const s1 = new InMemoryTransport(1, syncNet);
+    const s2 = new InMemoryTransport(2, syncNet);
+    const s2Inbox: Envelope[] = [];
+    s2.onMessage((_from, env) => s2Inbox.push(env));
+    await s1.start();
+    await s2.start();
+    s1.send(2, makeEnvelope(1, 21));
+    expect(s2Inbox.map((e) => e.requestId)).toEqual(['1-21']);
+    syncNet.stopAll();
+    expect(syncCleared).toBe(0);
+  });
+
+  it('UT-M1-03 stop() then start() during a delay still drops messages that were in flight', async () => {
+    const network = new InMemoryNetwork(7);
+    const t1 = new InMemoryTransport(1, network);
+    const t2 = new InMemoryTransport(2, network);
+    const inbox: Envelope[] = [];
+    t2.onMessage((_from, env) => inbox.push(env));
+    await t1.start();
+    await t2.start();
+    network.setDelay(100);
+
+    t1.send(2, makeEnvelope(1, 1));
+    jest.advanceTimersByTime(10);
+    await t2.stop();
+    await t2.start();
+    t1.send(2, makeEnvelope(1, 2));
+    jest.advanceTimersByTime(200);
+
+    // Only the message sent to the new run arrives; the one in flight across the restart is lost.
+    expect(inbox.map((e) => e.requestId)).toEqual(['1-2']);
+    network.stopAll();
   });
 });

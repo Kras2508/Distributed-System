@@ -30,11 +30,17 @@ export function createSeededRng(seed: number): () => number {
   };
 }
 
-function assertFiniteInRange(value: number, name: string, min: number, max?: number): void {
+/** Throws RangeError unless `value` is finite and within `[min, max]` (or `>= min`). Shared with InMemoryNetwork. */
+export function assertFiniteInRange(value: number, name: string, min: number, max?: number): void {
   if (!Number.isFinite(value) || value < min || (max !== undefined && value > max)) {
     const bound = max !== undefined ? `[${min}, ${max}]` : `>= ${min}`;
     throw new RangeError(`${name} must be a finite number in ${bound}, got ${value}`);
   }
+}
+
+/** One seeded drop decision: true drops the message (`pct` in [0, 100]). Shared with InMemoryNetwork. */
+export function rollDrop(rng: () => number, pct: number): boolean {
+  return pct > 0 && (pct >= 100 || rng() * 100 < pct);
 }
 
 /**
@@ -121,10 +127,8 @@ export class FaultInjector implements FaultInjectorPort {
     if (this.isBlockedByPartition(from, to)) {
       return null;
     }
-    if (this.state.dropPct > 0) {
-      if (this.state.dropPct >= 100 || this.rng() * 100 < this.state.dropPct) {
-        return null;
-      }
+    if (rollDrop(this.rng, this.state.dropPct)) {
+      return null;
     }
     return this.state.delayMs;
   }

@@ -1,4 +1,4 @@
-import { createSeededRng } from './fault-injector';
+import { assertFiniteInRange, createSeededRng, rollDrop } from './fault-injector';
 import type { FaultInjectorPort } from '../shared/ports/fault-injector.port';
 import type { TransportPort } from '../shared/ports/transport.port';
 import type { Envelope, NodeId } from '../shared/types/envelope';
@@ -22,6 +22,8 @@ interface RegisteredNode {
 /**
  * Simulated in-memory network routing envelopes between registered InMemoryTransport nodes.
  * Supports deterministic seeded drops, fixed delays, network partitions, and per-node fault injectors.
+ * Network-wide drop/delay reuse FaultInjector's range check and drop roll; partitions here are
+ * multi-group (`[[1,2],[3,4,5]]`), unlike the per-node reachable set of FaultInjector.
  */
 export class InMemoryNetwork {
   private readonly rng: () => number;
@@ -65,10 +67,8 @@ export class InMemoryNetwork {
       return;
     }
 
-    if (this.dropPct > 0) {
-      if (this.dropPct >= 100 || this.rng() * 100 < this.dropPct) {
-        return;
-      }
+    if (rollDrop(this.rng, this.dropPct)) {
+      return;
     }
 
     const senderDelay = sender.faultInjector ? sender.faultInjector.decide(from, to) : 0;
@@ -83,6 +83,8 @@ export class InMemoryNetwork {
 
     const totalDelay = this.delayMs + senderDelay + receiverDelay;
     const cloned = JSON.parse(JSON.stringify(env)) as Envelope;
+    // Pin delivery to the receiver's current run: a stop()/start() while in flight drops the message.
+    const runEpoch = target.transport.runEpoch();
 
     let completed = false;
     let handle: unknown;
@@ -90,7 +92,7 @@ export class InMemoryNetwork {
       completed = true;
       this.pendingTimers.delete(handle);
       const currentTarget = this.nodes.get(to);
-      if (!currentTarget || !currentTarget.transport.isStarted()) {
+      if (currentTarget?.transport !== target.transport || target.transport.runEpoch() !== runEpoch) {
         return;
       }
       currentTarget.transport.receive(from, cloned);
@@ -118,17 +120,13 @@ export class InMemoryNetwork {
 
   /** Sets the network-wide random drop percentage in [0, 100]. */
   setDrop(pct: number): void {
-    if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
-      throw new RangeError(`dropPct must be a finite number in [0, 100], got ${pct}`);
-    }
+    assertFiniteInRange(pct, 'dropPct', 0, 100);
     this.dropPct = pct;
   }
 
   /** Sets the network-wide base delivery delay in milliseconds (>= 0). */
   setDelay(ms: number): void {
-    if (!Number.isFinite(ms) || ms < 0) {
-      throw new RangeError(`delayMs must be a finite number >= 0, got ${ms}`);
-    }
+    assertFiniteInRange(ms, 'delayMs', 0);
     this.delayMs = ms;
   }
 
@@ -147,6 +145,7 @@ export class InMemoryNetwork {
 export class InMemoryTransport implements TransportPort {
   private readonly handlers: Array<(from: NodeId, env: Envelope) => void> = [];
   private started = false;
+  private epoch = 0;
 
   constructor(
     private readonly selfId: NodeId,
@@ -161,9 +160,13 @@ export class InMemoryTransport implements TransportPort {
     this.started = true;
   }
 
-  /** Marks this transport as stopped, dropping outgoing and in-flight deliveries. */
+  /**
+   * Stops sending and receiving. Ends the current run, so messages still in flight to this node are
+   * dropped even if it is started again before their delay elapses (a crash loses them).
+   */
   async stop(): Promise<void> {
     this.started = false;
+    this.epoch += 1;
   }
 
   /** Sends an envelope to `to` via the backing network if this transport is started. */
@@ -187,6 +190,11 @@ export class InMemoryTransport implements TransportPort {
     for (const handler of [...this.handlers]) {
       handler(from, env);
     }
+  }
+
+  /** Identifies the current run of this transport; it changes on every stop(). */
+  runEpoch(): number {
+    return this.started ? this.epoch : -1;
   }
 
   /** Returns whether this transport is currently started. */
