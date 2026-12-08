@@ -1,0 +1,430 @@
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { ConsensusModule, isLogAtLeastAsUpToDate } from '../../../src/cluster/consensus';
+import { ElectionTimer, type TimerHandle, type TimerScheduler } from '../../../src/cluster/election-timer';
+import { MetaStore, type FsOps, type MetaFileHandle } from '../../../src/cluster/meta-store';
+import { LogStore } from '../../../src/replication/log-store';
+import type { LogEntry, RoleInfo } from '../../../src/shared/ports/action-log.port';
+
+function makeLogEntry(offset: number, term: number): LogEntry<'NoOp'> {
+  return {
+    offset,
+    term,
+    type: 'NoOp',
+    payload: {},
+  };
+}
+
+function createFakeScheduler(): {
+  scheduler: TimerScheduler;
+  scheduledCount: () => number;
+  clearedCount: () => number;
+} {
+  let nextId = 1;
+  let scheduled = 0;
+  let cleared = 0;
+  return {
+    scheduler: {
+      setTimeout(): TimerHandle {
+        scheduled += 1;
+        return nextId++;
+      },
+      clearTimeout(): void {
+        cleared += 1;
+      },
+    },
+    scheduledCount: () => scheduled,
+    clearedCount: () => cleared,
+  };
+}
+
+function createDeferredFsMock(): {
+  fsOps: FsOps;
+  syncCount: () => number;
+  fsyncDirCount: () => number;
+  enableSyncGate: () => () => void;
+  getPersistedJson: () => string | null;
+} {
+  let storedFile: string | null = null;
+  let tmpFile: string | null = null;
+  let syncCalls = 0;
+  let fsyncDirCalls = 0;
+  let pendingGate: Promise<void> | null = null;
+
+  const fsOps: FsOps = {
+    async mkdir() {
+      return undefined;
+    },
+    async readFile() {
+      if (storedFile === null) {
+        const err = new Error('ENOENT') as NodeJS.ErrnoException;
+        err.code = 'ENOENT';
+        throw err;
+      }
+      return storedFile;
+    },
+    async open(_filePath, _flags): Promise<MetaFileHandle> {
+      let buffer = '';
+      return {
+        async writeFile(data) {
+          buffer = data;
+        },
+        async sync() {
+          syncCalls += 1;
+          if (pendingGate) {
+            await pendingGate;
+          }
+        },
+        async close() {
+          tmpFile = buffer;
+        },
+      };
+    },
+    async rename() {
+      storedFile = tmpFile;
+      tmpFile = null;
+    },
+    async fsyncDir() {
+      fsyncDirCalls += 1;
+    },
+  };
+
+  return {
+    fsOps,
+    syncCount: () => syncCalls,
+    fsyncDirCount: () => fsyncDirCalls,
+    enableSyncGate: () => {
+      let release!: () => void;
+      pendingGate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return () => {
+        pendingGate = null;
+        release();
+      };
+    },
+    getPersistedJson: () => storedFile,
+  };
+}
+
+describe('ConsensusModule RequestVote & Log Comparison', () => {
+  const tempDirs: string[] = [];
+
+  async function createHarness(opts?: { useMockFs?: boolean }) {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wolfnet-consensus-'));
+    tempDirs.push(dir);
+
+    const mockFs = opts?.useMockFs ? createDeferredFsMock() : undefined;
+    const meta = new MetaStore(dir, mockFs?.fsOps);
+    await meta.load();
+
+    const log = new LogStore(dir);
+    await log.load();
+
+    const fakeClock = createFakeScheduler();
+    const timer = new ElectionTimer({
+      minMs: 1500,
+      maxMs: 3000,
+      rng: () => 0.5,
+      scheduler: fakeClock.scheduler,
+    });
+
+    const consensus = new ConsensusModule({ meta, log, timer });
+    return { dir, meta, log, timer, fakeClock, mockFs, consensus };
+  }
+
+  afterEach(async () => {
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop();
+      if (dir) {
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  describe('UT-M3-01 Vote rules & term transitions', () => {
+    it('UT-M3-01-01 rejects stale term (< currentTerm), returns currentTerm without modifying votedFor or resetting timer', async () => {
+      const { meta, timer, fakeClock, consensus } = await createHarness();
+      await meta.save({ currentTerm: 5, votedFor: 2 });
+      timer.start(() => undefined);
+      const scheduledBefore = fakeClock.scheduledCount();
+
+      const changes: RoleInfo[] = [];
+      consensus.onRoleChanged((info) => changes.push(info));
+
+      const res = await consensus.handleRequestVote(4, {
+        candidateId: 3,
+        lastLogTerm: 10,
+        lastLogOffset: 100,
+      });
+
+      expect(res).toEqual({ term: 5, reply: { granted: false } });
+      expect(consensus.currentTerm()).toBe(5);
+      expect(meta.votedFor).toBe(2);
+      expect(fakeClock.scheduledCount()).toBe(scheduledBefore);
+      expect(changes).toEqual([]);
+
+      // The stale term alone must reject: votedFor is free (or already this candidate) and the log is up to date.
+      for (const votedFor of [null, 3]) {
+        await meta.save({ currentTerm: 5, votedFor });
+        const stale = await consensus.handleRequestVote(4, { candidateId: 3, lastLogTerm: 10, lastLogOffset: 100 });
+        expect(stale).toEqual({ term: 5, reply: { granted: false } });
+        expect(meta.currentTerm).toBe(5);
+        expect(meta.votedFor).toBe(votedFor);
+      }
+      expect(fakeClock.scheduledCount()).toBe(scheduledBefore);
+      expect(changes).toEqual([]);
+    });
+
+    it('UT-M3-01-02 grants vote when votedFor is null, resets running timer, and awaits FsOps.sync() before resolving', async () => {
+      const { meta, timer, fakeClock, mockFs, consensus } = await createHarness({ useMockFs: true });
+      await meta.save({ currentTerm: 2, votedFor: null });
+      timer.start(() => undefined);
+      const scheduledBefore = fakeClock.scheduledCount();
+      const syncsBefore = mockFs!.syncCount();
+
+      const releaseSync = mockFs!.enableSyncGate();
+      let settled = false;
+
+      const votePromise = consensus
+        .handleRequestVote(2, {
+          candidateId: 3,
+          lastLogTerm: 0,
+          lastLogOffset: 0,
+        })
+        .then((result) => {
+          settled = true;
+          return result;
+        });
+
+      for (let i = 0; i < 10; i += 1) {
+        await Promise.resolve();
+      }
+
+      expect(settled).toBe(false);
+      expect(mockFs!.syncCount()).toBe(syncsBefore + 1);
+      expect(fakeClock.scheduledCount()).toBe(scheduledBefore);
+
+      releaseSync();
+      const result = await votePromise;
+
+      expect(settled).toBe(true);
+      expect(result).toEqual({ term: 2, reply: { granted: true } });
+      expect(meta.votedFor).toBe(3);
+      expect(JSON.parse(mockFs!.getPersistedJson()!)).toEqual({
+        currentTerm: 2,
+        votedFor: 3,
+        commitOffset: 0,
+      });
+      expect(fakeClock.scheduledCount()).toBe(scheduledBefore + 1);
+      expect(fakeClock.clearedCount()).toBe(1);
+    });
+
+    it('UT-M3-01-03 rejects a second different candidate in the same term and idempotently grants the same candidate', async () => {
+      const { meta, timer, fakeClock, consensus } = await createHarness();
+      await meta.save({ currentTerm: 3, votedFor: null });
+      timer.start(() => undefined);
+
+      const first = await consensus.handleRequestVote(3, {
+        candidateId: 2,
+        lastLogTerm: 0,
+        lastLogOffset: 0,
+      });
+      expect(first).toEqual({ term: 3, reply: { granted: true } });
+      expect(meta.votedFor).toBe(2);
+
+      const scheduledAfterFirst = fakeClock.scheduledCount();
+      const second = await consensus.handleRequestVote(3, {
+        candidateId: 4,
+        lastLogTerm: 0,
+        lastLogOffset: 0,
+      });
+      expect(second).toEqual({ term: 3, reply: { granted: false } });
+      expect(meta.votedFor).toBe(2);
+      expect(fakeClock.scheduledCount()).toBe(scheduledAfterFirst);
+
+      const retrySame = await consensus.handleRequestVote(3, {
+        candidateId: 2,
+        lastLogTerm: 0,
+        lastLogOffset: 0,
+      });
+      expect(retrySame).toEqual({ term: 3, reply: { granted: true } });
+      expect(meta.votedFor).toBe(2);
+      expect(fakeClock.scheduledCount()).toBe(scheduledAfterFirst + 1);
+    });
+
+    it('UT-M3-01-04 serializes concurrent handleRequestVote calls in the same term so at most one vote is granted', async () => {
+      const { meta, mockFs, consensus } = await createHarness({ useMockFs: true });
+      await meta.save({ currentTerm: 4, votedFor: null });
+
+      const releaseFirstSync = mockFs!.enableSyncGate();
+      const p1 = consensus.handleRequestVote(4, {
+        candidateId: 2,
+        lastLogTerm: 0,
+        lastLogOffset: 0,
+      });
+      const p2 = consensus.handleRequestVote(4, {
+        candidateId: 5,
+        lastLogTerm: 0,
+        lastLogOffset: 0,
+      });
+
+      for (let i = 0; i < 10; i += 1) {
+        await Promise.resolve();
+      }
+      // Second call must wait behind voteMutex before calling save/sync.
+      expect(mockFs!.syncCount()).toBe(2);
+
+      releaseFirstSync();
+      const [r1, r2] = await Promise.all([p1, p2]);
+
+      const grantedCount = [r1.reply.granted, r2.reply.granted].filter(Boolean).length;
+      expect(grantedCount).toBe(1);
+      expect(r1).toEqual({ term: 4, reply: { granted: true } });
+      expect(r2).toEqual({ term: 4, reply: { granted: false } });
+      expect(meta.votedFor).toBe(2);
+    });
+
+    it('UT-M3-01-05 higher term steps down to BACKUP, clears votedFor, fsyncs, emits onRoleChanged, and evaluates candidate in new term', async () => {
+      const { meta, log, mockFs, consensus } = await createHarness({ useMockFs: true });
+      await meta.save({ currentTerm: 2, votedFor: 3 });
+      await log.append([makeLogEntry(1, 2)]);
+
+      const roleEvents: RoleInfo[] = [];
+      consensus.onRoleChanged((info) => roleEvents.push(info));
+
+      const syncBefore = mockFs!.syncCount();
+      const fsyncDirBefore = mockFs!.fsyncDirCount();
+
+      // Candidate 4 has higher term (5) and an up-to-date log: steps down, clears votedFor, then votes for 4.
+      const grantedRes = await consensus.handleRequestVote(5, {
+        candidateId: 4,
+        lastLogTerm: 2,
+        lastLogOffset: 1,
+      });
+
+      expect(grantedRes).toEqual({ term: 5, reply: { granted: true } });
+      expect(consensus.currentTerm()).toBe(5);
+      expect(meta.votedFor).toBe(4);
+      expect(consensus.roleInfo()).toEqual({
+        role: 'BACKUP',
+        term: 5,
+        leaderId: null,
+        ready: false,
+      });
+      expect(roleEvents).toEqual([
+        { role: 'BACKUP', term: 5, leaderId: null, ready: false },
+      ]);
+      // Two saves: once for (term=5, votedFor=null) step-down, once for (term=5, votedFor=4) grant.
+      expect(mockFs!.syncCount()).toBe(syncBefore + 2);
+      expect(mockFs!.fsyncDirCount()).toBe(fsyncDirBefore + 2);
+
+      // Candidate 2 has even higher term (6) but stale log: still steps down & clears votedFor, then rejects.
+      const rejectedRes = await consensus.handleRequestVote(6, {
+        candidateId: 2,
+        lastLogTerm: 1,
+        lastLogOffset: 5,
+      });
+
+      expect(rejectedRes).toEqual({ term: 6, reply: { granted: false } });
+      expect(consensus.currentTerm()).toBe(6);
+      expect(meta.votedFor).toBeNull();
+      expect(roleEvents).toEqual([
+        { role: 'BACKUP', term: 5, leaderId: null, ready: false },
+        { role: 'BACKUP', term: 6, leaderId: null, ready: false },
+      ]);
+      expect(JSON.parse(mockFs!.getPersistedJson()!)).toEqual({
+        currentTerm: 6,
+        votedFor: null,
+        commitOffset: 0,
+      });
+
+      // Verify onHigherTerm directly as well.
+      expect(await consensus.onHigherTerm(6)).toBe(false);
+      expect(await consensus.onHigherTerm(7)).toBe(true);
+      expect(consensus.currentTerm()).toBe(7);
+      expect(meta.votedFor).toBeNull();
+      expect(roleEvents).toHaveLength(3);
+    });
+  });
+
+  describe('UT-M3-02 Log up-to-date comparison', () => {
+    it('UT-M3-02-01 higher lastLogTerm wins over longer lastLogOffset with lower term', async () => {
+      const { meta, log, consensus } = await createHarness();
+      await meta.save({ currentTerm: 3, votedFor: null });
+      await log.append([
+        makeLogEntry(1, 1),
+        makeLogEntry(2, 1),
+        makeLogEntry(3, 1),
+        makeLogEntry(4, 1),
+      ]);
+
+      expect(isLogAtLeastAsUpToDate(2, 1, 1, 4)).toBe(true);
+
+      const res = await consensus.handleRequestVote(3, {
+        candidateId: 2,
+        lastLogTerm: 2,
+        lastLogOffset: 1,
+      });
+      expect(res).toEqual({ term: 3, reply: { granted: true } });
+    });
+
+    it('UT-M3-02-02 lower lastLogTerm is rejected even with longer lastLogOffset', async () => {
+      const { meta, log, consensus } = await createHarness();
+      await meta.save({ currentTerm: 3, votedFor: null });
+      await log.append([makeLogEntry(1, 3)]);
+
+      expect(isLogAtLeastAsUpToDate(2, 100, 3, 1)).toBe(false);
+
+      const res = await consensus.handleRequestVote(3, {
+        candidateId: 2,
+        lastLogTerm: 2,
+        lastLogOffset: 100,
+      });
+      expect(res).toEqual({ term: 3, reply: { granted: false } });
+      expect(meta.votedFor).toBeNull();
+    });
+
+    it('UT-M3-02-03 equal lastLogTerm grants when lastLogOffset >= myLastOffset and rejects when < myLastOffset', async () => {
+      const { meta, log, consensus } = await createHarness();
+      await meta.save({ currentTerm: 3, votedFor: null });
+      await log.append([makeLogEntry(1, 2), makeLogEntry(2, 2)]);
+
+      expect(isLogAtLeastAsUpToDate(2, 1, 2, 2)).toBe(false);
+      expect(isLogAtLeastAsUpToDate(2, 3, 2, 2)).toBe(true);
+
+      const stale = await consensus.handleRequestVote(3, {
+        candidateId: 2,
+        lastLogTerm: 2,
+        lastLogOffset: 1,
+      });
+      expect(stale).toEqual({ term: 3, reply: { granted: false } });
+      expect(meta.votedFor).toBeNull();
+
+      const longer = await consensus.handleRequestVote(3, {
+        candidateId: 3,
+        lastLogTerm: 2,
+        lastLogOffset: 3,
+      });
+      expect(longer).toEqual({ term: 3, reply: { granted: true } });
+      expect(meta.votedFor).toBe(3);
+    });
+
+    it('UT-M3-02-04 exact equal (lastLogTerm, lastLogOffset) is granted', async () => {
+      const { meta, log, consensus } = await createHarness();
+      await meta.save({ currentTerm: 3, votedFor: null });
+      await log.append([makeLogEntry(1, 2), makeLogEntry(2, 3)]);
+
+      expect(isLogAtLeastAsUpToDate(3, 2, 3, 2)).toBe(true);
+
+      const res = await consensus.handleRequestVote(3, {
+        candidateId: 4,
+        lastLogTerm: 3,
+        lastLogOffset: 2,
+      });
+      expect(res).toEqual({ term: 3, reply: { granted: true } });
+      expect(meta.votedFor).toBe(4);
+    });
+  });
+});
