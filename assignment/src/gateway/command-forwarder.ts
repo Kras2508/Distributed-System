@@ -43,6 +43,8 @@ export class CommandForwarder {
   private readonly retryMs: number;
   private readonly maxWaitMs: number;
   private readonly rpcTimeoutMs: number;
+  /** Proposals of this node (as GM) not committed yet, by requestId. */
+  private readonly inflight = new Map<string, Promise<number>>();
 
   constructor(private readonly deps: ForwarderDeps) {
     this.retryMs = deps.retryMs ?? 200;
@@ -68,7 +70,7 @@ export class CommandForwarder {
     if (info.role === 'GM') {
       if (!info.ready) return { retry: true, leaderId: this.deps.selfId };
       try {
-        return { offset: (await this.deps.actionLog.propose(cmd)).offset };
+        return { offset: await this.proposeOnce(cmd) };
       } catch (err) {
         if (err instanceof NotLeaderError) return { retry: true, leaderId: err.leaderId };
         throw err;
@@ -80,6 +82,26 @@ export class CommandForwarder {
     if (reply.ok && reply.offset !== undefined) return { offset: reply.offset };
     if (reply.reason?.startsWith('REJECTED:')) return { fail: reply.reason.slice('REJECTED:'.length) };
     return { retry: true, leaderId: reply.leaderId !== leader ? reply.leaderId ?? null : null };
+  }
+
+  /**
+   * The GM side of exactly-once for commands entering at this node (docs/07 §7.11): a requestId already processed
+   * returns its old offset, one still being proposed waits for that same proposal; only a new one is appended.
+   * (Commands forwarded from other nodes get the same check in the core's ForwardHandler.)
+   */
+  private async proposeOnce(cmd: ProposedEntry): Promise<number> {
+    const id = cmd.requestId;
+    if (id === undefined) return (await this.deps.actionLog.propose(cmd)).offset;
+    const done = this.deps.resultOf(id);
+    if (done) return done.offset;
+    let pending = this.inflight.get(id);
+    if (!pending) {
+      pending = this.deps.actionLog.propose(cmd).then((r) => r.offset);
+      this.inflight.set(id, pending);
+      const forget = () => this.inflight.delete(id);
+      pending.then(forget, forget);
+    }
+    return pending;
   }
 
   /** Asks peers one by one, never past the overall deadline (ADR-05: the client waits at most maxWaitMs). */

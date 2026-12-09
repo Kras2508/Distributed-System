@@ -82,6 +82,36 @@ describe('UT-M8-02 CommandForwarder', () => {
     expect(forward.calls).toHaveLength(0);
   });
 
+  it('UT-M8-02 on the GM a duplicate of a processed requestId returns the old offset and appends nothing', async () => {
+    const log = new FakeActionLog({ nodeId: 1 });
+    const { fwd, applied, results } = setup({ log, forward: new FakeForward(() => ({ ok: false })), clock: virtualClock() });
+    const first = fwd.submit(CMD);
+    await flush();
+    const offset = log.entries().find((e) => e.requestId === CMD.requestId)!.offset;
+    results.set(CMD.requestId!, { offset, ok: true });
+    applied.notify(offset);
+    expect(await first).toEqual({ ok: true, offset });
+    const before = log.entries().length;
+    expect(await fwd.submit({ ...CMD })).toEqual({ ok: true, offset }); // the client's retry, same requestId
+    expect(log.entries()).toHaveLength(before);
+    expect(log.entries().filter((e) => e.requestId === CMD.requestId)).toHaveLength(1);
+  });
+
+  it('UT-M8-02 on the GM two concurrent submits of one requestId make one proposal', async () => {
+    const log = new FakeActionLog({ nodeId: 1, autoApply: false });
+    const { fwd, applied, results } = setup({ log, forward: new FakeForward(() => ({ ok: false })), clock: virtualClock() });
+    const a = fwd.submit(CMD);
+    const b = fwd.submit({ ...CMD });
+    await flush();
+    expect(log.entries().filter((e) => e.requestId === CMD.requestId)).toHaveLength(1);
+    const offset = log.entries().find((e) => e.requestId === CMD.requestId)!.offset;
+    results.set(CMD.requestId!, { offset, ok: true });
+    log.flushApplied();
+    applied.notify(offset);
+    expect(await a).toEqual({ ok: true, offset });
+    expect(await b).toEqual({ ok: true, offset });
+  });
+
   it('UT-M8-02 on a backup it forwards to the leader and reports the rule rejection recorded by apply', async () => {
     const log = new FakeActionLog({ nodeId: 1, initialRole: { role: 'BACKUP', term: 1, leaderId: 2 } });
     const forward = new FakeForward(() => ({ ok: true, offset: 9 }));
