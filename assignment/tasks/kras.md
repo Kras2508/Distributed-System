@@ -117,7 +117,7 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 | ☑ | `KR-05b` Retry: NOT_LEADER/NOT_READY/timeout → WhoIsGM, 200 ms, tối đa 5 s | 2 | UT-M8-02 |
 | ☑ | `KR-05c` `waitApplied(offset)` rồi mới ack; ClusterStatus `waiting` | 1.5 | UT-M8-02 |
 | ☑ | `KR-05d` `lookupProcessed` cho ForwardHandler | 1 | UT-M8-02 |
-| ☐ | `KR-05e` CT-08 trên ClusterHarness của Qbao | 2 | CT-08 |
+| ☑ | `KR-05e` CT-08 trên ClusterHarness của Qbao | 2 | CT-08 |
 
 ## KR-06 · requestId + clientSeq + token + Resume — 7/12
 - **File:** `src/gateway/token.service.ts`, `scripts/client-cli.ts`
@@ -132,7 +132,7 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 | ☑ | `KR-06a` TokenService: sinh token, chỉ lưu sha256, kiểm token | 1.5 | UT-M8-03 |
 | ☑ | `KR-06b` Resume: trả bù sự kiện `offset > lastOffset` được phép xem | 2 | UT-M8-03 |
 | ☑ | `KR-06c` Client: `pendingUnacked`, đổi node, gửi lại cùng requestId | 1.5 | — |
-| ☐ | `KR-06d` CT-10 retry qua 2 GM | 1.5 | CT-10 |
+| ☑ | `KR-06d` CT-10 retry qua 2 GM | 1.5 | CT-10 |
 
 ## KR-07 · PhaseController: barrier + phục hồi sau failover — 8/12 ⭐
 - **File:** `src/game/phase-controller.ts`
@@ -156,7 +156,7 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 | ☑ | `KR-07c` Sau PhaseClosed: tính `NightResolved`/`VoteTallied` → `PhaseStarted`/`GameEnded` | 2 | UT-M6-01 |
 | ☑ | `KR-07d` `onBecameLeader`: phục hồi 3 trạng thái dở | 3 | UT-M6-02 |
 | ☑ | `KR-07e` Hook snapshot, `killAfter(entryType)` | 1 | UT-M6-02 |
-| ☐ | `KR-07f` CT-09 (50 seed) | 2 | CT-09 |
+| ☑ | `KR-07f` CT-09 (50 seed) | 2 | CT-09 |
 
 ## KR-08 · HTTP admin + Admin CLI + Docker Compose — 9/12
 - **File:** `src/admin/admin.controller.ts`, `Dockerfile`, `docker-compose.yml`, `scripts/admin/index.ts` (bộ chia lệnh),
