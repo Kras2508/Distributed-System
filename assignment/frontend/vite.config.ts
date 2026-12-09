@@ -17,6 +17,7 @@ for (const id of [1, 2, 3, 4, 5]) {
 
 export default defineConfig({
   plugins: [react()],
-  server: { port: 5173, host: true, proxy },
+  // ../scripts/event-dedup.ts is shared with the CLI client, so the dev server may read the parent folder.
+  server: { port: 5173, host: true, proxy, fs: { allow: ['..'] } },
   preview: { port: 5173, host: true, proxy },
 });
