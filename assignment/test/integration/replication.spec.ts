@@ -436,6 +436,8 @@ describe('Cluster Replication Integration Tests (CT-02)', () => {
       }
     }
 
+    // Fail here, not by a hanging await, if the old GM never stepped down.
+    expect(newGm).toBeDefined();
     await minorityProp;
     expect(minorityErr).toBeInstanceOf(NotLeaderError);
     expect(oldGm.replication.commitOffset()).toBe(prePartitionCommit);

@@ -5,23 +5,22 @@ import { ConsensusModule } from '../../src/cluster/consensus';
 import { ElectionTimer } from '../../src/cluster/election-timer';
 import { MetaStore, type FsOps as MetaFsOps } from '../../src/cluster/meta-store';
 import { QuorumTracker } from '../../src/cluster/quorum-tracker';
+import { ForwardHandler } from '../../src/replication/forward.handler';
 import { LogStore, type FsOps as LogFsOps } from '../../src/replication/log-store';
-import {
-  NotLeaderError,
-  type ActionLogPort,
-  type LogEntry,
-  type ProposedEntry,
-  type ProposeResult,
-  type RoleInfo,
-} from '../../src/shared/ports/action-log.port';
+import { RaftActionLog } from '../../src/replication/raft-action-log';
+import { ReplicationService } from '../../src/replication/replication.service';
+import type { ActionLogPort, LogEntry, RoleInfo } from '../../src/shared/ports/action-log.port';
 import type { LogicalClock } from '../../src/shared/ports/clock.port';
 import type { SnapshotData, SnapshotPort } from '../../src/shared/ports/hooks.port';
 import type {
   AppendEntriesArgs,
   AppendEntriesReply,
+  ForwardArgs,
+  ForwardReply,
   NodeId,
   RequestVoteArgs,
   RequestVoteReply,
+  WhoIsGMReply,
 } from '../../src/shared/types/envelope';
 import type { NodeStatus } from '../../src/shared/types/status';
 import { createSeededRng, FaultInjector } from '../../src/transport/fault-injector';
@@ -51,13 +50,16 @@ export interface HarnessNode {
   faultInjector: FaultInjector;
   rpcClient: RpcClient;
   rpcServer: RpcServer;
+  replication: ReplicationService;
+  /** The real RaftActionLog: propose() on the ready GM resolves once the entry is committed. */
   actionLog: ActionLogPort;
+  /** Every entry this node delivered through actionLog.onCommitted, in order (for log/apply checks). */
+  committed: LogEntry[];
   app?: App;
 }
 
 interface InternalNode extends HarnessNode {
   core: Core;
-  stopHeartbeat: () => void;
   stopApp: () => Promise<void>;
 }
 
@@ -199,6 +201,7 @@ export class ClusterHarness {
     }
     this.started = true;
     for (const entry of this.nodesById.values()) {
+      entry.replication.start();
       entry.consensus.start();
     }
   }
@@ -207,7 +210,7 @@ export class ClusterHarness {
   async stop(): Promise<void> {
     this.started = false;
     for (const entry of this.nodesById.values()) {
-      entry.stopHeartbeat();
+      entry.replication.stop();
       entry.consensus.stop();
       entry.rpcClient.close();
       await entry.transport.stop();
@@ -292,7 +295,7 @@ export class ClusterHarness {
       return;
     }
     entry.alive = false;
-    entry.stopHeartbeat();
+    entry.replication.stop();
     entry.consensus.stop();
     entry.rpcClient.close();
     this.network.unregister(id);
@@ -325,6 +328,7 @@ export class ClusterHarness {
       await existing.app.attach(existing.core);
     }
     if (this.started) {
+      existing.replication.start();
       existing.consensus.start();
     }
   }
@@ -426,7 +430,6 @@ export class ClusterHarness {
     const transport = new InMemoryTransport(id, this.network, faultInjector);
 
     let consensus!: ConsensusModule;
-    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
     let appStopped = false;
 
     // One TermGate and one RequestIds per node, shared by client (replies) and server (requests), as startCore wires them.
@@ -463,78 +466,35 @@ export class ClusterHarness {
       now: () => Date.now(),
     });
 
+    const replication = new ReplicationService({ config, meta, log, consensus, replicationStub, quorumTracker });
+    const actionLog = new RaftActionLog({
+      consensus,
+      replication,
+      log,
+      onHandlerError: (err) => {
+        throw err; // a failing commit handler is a test failure, not something to log and skip
+      },
+    });
+    const committed: LogEntry[] = [];
+    actionLog.onCommitted((entry) => committed.push(entry));
+    const app = this.makeApp?.(id);
+    const forwardHandler = new ForwardHandler({
+      actionLog,
+      lookupProcessed: (requestId) => app?.hooks.lookupProcessed(requestId),
+    });
+
+    // Every request type has a handler, as in startCore (docs/08 §8.1).
     rpcServer.register<RequestVoteArgs, RequestVoteReply>('RequestVote', (_from, env) =>
       consensus.handleRequestVote(env.term, env.payload).then((res) => res.reply),
     );
-
-    rpcServer.register<AppendEntriesArgs, AppendEntriesReply>('AppendEntries', async (_from, env) => {
-      const accepted = await consensus.acknowledgeLeader(env.payload.leaderId, env.term);
-      return { success: accepted, lastOffset: log.lastOffset() };
-    });
-
-    const commitListeners: Array<(entry: LogEntry) => void> = [];
-    const actionLog: ActionLogPort = {
-      propose: async (_entry: ProposedEntry): Promise<ProposeResult> => {
-        const info = consensus.roleInfo();
-        if (info.role !== 'GM') {
-          throw new NotLeaderError(info.leaderId, 'NOT_LEADER');
-        }
-        if (!info.ready) {
-          throw new NotLeaderError(info.leaderId, 'NOT_READY');
-        }
-        throw new Error('ActionLogPort.propose requires QB-07 ReplicationService');
-      },
-      onCommitted: (handler) => {
-        commitListeners.push(handler);
-      },
-      onRoleChanged: (handler) => {
-        consensus.onRoleChanged(handler);
-      },
-      lastApplied: () => meta.commitOffset,
-      roleInfo: () => consensus.roleInfo(),
-    };
-
-    // restart() copies a rebuilt node into the object kept in nodesById, so liveness is read from there; the
-    // rpcClient check makes the closures of an earlier incarnation of this node report not-live.
-    const isLive = (): boolean => {
-      const current = this.nodesById.get(id);
-      return current !== undefined && current.rpcClient === rpcClient && current.alive;
-    };
-
-    const stopHeartbeat = () => {
-      if (heartbeatTimer !== null) {
-        clearInterval(heartbeatTimer);
-        heartbeatTimer = null;
-      }
-    };
-
-    const sendHeartbeat = (leaderTerm: number) => {
-      if (!isLive() || consensus.roleInfo().role !== 'GM' || consensus.currentTerm() !== leaderTerm) {
-        return;
-      }
-      const args: AppendEntriesArgs = {
-        leaderId: id,
-        prevTerm: log.lastTerm(),
-        prevOffset: log.lastOffset(),
-        entries: [],
-        commitOffset: meta.commitOffset,
-      };
-      for (const peer of config.peers) {
-        replicationStub
-          .appendEntries(peer.id, args)
-          .then((res) => {
-            if (
-              isLive() &&
-              res.reply.success &&
-              consensus.roleInfo().role === 'GM' &&
-              consensus.currentTerm() === leaderTerm
-            ) {
-              quorumTracker.recordHeard(peer.id);
-            }
-          })
-          .catch(() => undefined);
-      }
-    };
+    rpcServer.register<AppendEntriesArgs, AppendEntriesReply>('AppendEntries', (_from, env) =>
+      replication.handleAppendEntries(env.term, env.payload),
+    );
+    rpcServer.register<ForwardArgs, ForwardReply>('Forward', (_from, env) => forwardHandler.handleForward(env.payload));
+    rpcServer.register<Record<string, never>, WhoIsGMReply>('WhoIsGM', () => ({
+      leaderId: consensus.roleInfo().leaderId,
+      term: consensus.currentTerm(),
+    }));
 
     consensus.onRoleChanged((info: RoleInfo) => {
       if (info.role === 'GM') {
@@ -544,16 +504,9 @@ export class ClusterHarness {
           this.leadersByTerm.set(info.term, leaders);
         }
         leaders.add(id);
-
-        stopHeartbeat();
-        sendHeartbeat(info.term);
-        heartbeatTimer = setInterval(() => sendHeartbeat(info.term), config.heartbeatMs);
-      } else {
-        stopHeartbeat();
       }
     });
 
-    const app = this.makeApp?.(id);
     const snapshots: SnapshotPort = {
       save: async (snapshot) => {
         this.nodeSnapshots.set(id, snapshot);
@@ -575,8 +528,8 @@ export class ClusterHarness {
           leaderId: info.leaderId,
           ready: info.ready,
           lastOffset: log.lastOffset(),
-          commitOffset: meta.commitOffset,
-          lastApplied: actionLog.lastApplied(),
+          commitOffset: replication.commitOffset(),
+          lastApplied: replication.lastApplied(),
           stateHash: app ? app.hooks.stateHash() : '',
           lamport: clock.now(),
           peers: quorumTracker.peerStatuses(config.electionTimeoutMs[1]),
@@ -603,10 +556,11 @@ export class ClusterHarness {
       faultInjector,
       rpcClient,
       rpcServer,
+      replication,
       actionLog,
+      committed,
       app,
       core,
-      stopHeartbeat,
       stopApp,
     };
 
