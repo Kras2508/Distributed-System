@@ -31,7 +31,6 @@ export type ReplicationDeps = {
   replicationStub: ReplicationRpcStub;
   quorumTracker?: QuorumTracker;
   scheduler?: IntervalScheduler;
-  initialAppliedOffset?: number;
 };
 
 /** Raft log replication service: GM NoOp init, batched AppendEntries, and backup 7-step matching. */
@@ -69,7 +68,6 @@ export class ReplicationService {
       clearInterval: (handle) => globalThis.clearInterval(handle as ReturnType<typeof setInterval>),
     };
     this.commitOffsetValue = deps.meta.commitOffset;
-    this.lastAppliedValue = deps.initialAppliedOffset ?? 0;
   }
 
   /** Starts role subscription, replays persisted committed entries, and activates GM replication if already GM. */

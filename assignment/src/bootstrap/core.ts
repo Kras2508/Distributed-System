@@ -3,7 +3,9 @@
  * Chỉ file trong src/bootstrap/ và src/main.ts được `new` các lớp hạ tầng cụ thể
  * (TcpTransport, LogStore, MetaStore, RaftActionLog, ...). Kiểm bởi test/architecture.
  */
+import type { Logger } from 'pino';
 import { LamportClock } from '../clock/lamport';
+import { createNodeLogger } from '../clock/logger';
 import { ClusterConfig } from '../cluster/cluster-config';
 import { ConsensusModule } from '../cluster/consensus';
 import { ElectionTimer } from '../cluster/election-timer';
@@ -29,7 +31,7 @@ import type {
 } from '../shared/types/envelope';
 import type { NodeStatus } from '../shared/types/status';
 import { FaultInjector } from '../transport/fault-injector';
-import { RpcClient, RpcServer } from '../transport/rpc';
+import { RequestIds, RpcClient, RpcServer, TermGate } from '../transport/rpc';
 import { ElectionStub, ForwardStub, ReplicationStub } from '../transport/stubs';
 import { TcpTransport } from '../transport/tcp-transport';
 
@@ -39,14 +41,10 @@ export interface CoreDeps {
   dataDir: string;
   lookupProcessed: ProcessedLookup;
   stateHash: StateHashProvider;
-  /**
-   * The game's state hash algorithm (src/game/hash.ts `hashState`), needed only if the game saves
-   * snapshots with an object `state`. Per hooks.port, `state` is normally the canonical JSON string,
-   * which SnapshotStore verifies as sha256(state) without knowing the format (docs/05 §5.4).
-   */
-  hashState?: (state: unknown) => string;
-  /** Optional sink for why `snapshot.json` was discarded on startup (e.g. `logger.warn`). */
+  /** Optional sink for why `snapshot.json` was discarded on startup (default: a warning on the node logger). */
   onSnapshotDiscarded?: (reason: string) => void;
+  /** Node logger (default: pino with `{ nodeId, term, lamport }` on every line, FR-M5-03). */
+  logger?: Logger;
 }
 
 export interface Core {
@@ -61,28 +59,24 @@ export interface Core {
 }
 
 /**
- * Loads configuration and durable stores, wires the Raft cluster core over TCP,
- * and starts transport, replication, and consensus modules.
+ * Loads configuration and durable stores, wires the Raft cluster core over TCP, and starts transport,
+ * replication and consensus. Every handler on `actionLog.onCommitted` first gets the whole committed log
+ * from offset 1 (the log is never compacted): GameNode skips what its snapshot already covers, and the
+ * 2PC coordinator of a new GM needs every StatsTx* entry to resume a half-done transaction.
  */
 export async function startCore(deps: CoreDeps): Promise<Core> {
   const config = await ClusterConfig.fromFile(deps.configPath, deps.nodeId);
   const clock = new LamportClock();
+  let consensus: ConsensusModule | undefined;
+  const logger = deps.logger ?? createNodeLogger({ nodeId: deps.nodeId, clock, getTerm: () => consensus?.currentTerm() ?? 0 });
 
   const meta = new MetaStore(deps.dataDir);
   const log = new LogStore(deps.dataDir);
   const snapshots = new SnapshotStore(deps.dataDir, {
-    hashState: deps.hashState,
-    onDiscard: deps.onSnapshotDiscarded,
+    onDiscard: deps.onSnapshotDiscarded ?? ((reason) => logger.warn({ reason }, 'snapshot discarded')),
   });
-
   await meta.load();
   await log.load();
-  const snap = await snapshots.load();
-
-  const initialApplied =
-    snap && snap.lastIncludedOffset <= meta.commitOffset && snap.lastIncludedOffset <= log.lastOffset()
-      ? snap.lastIncludedOffset
-      : 0;
 
   const faultInjector = new FaultInjector({ selfId: deps.nodeId, seed: deps.nodeId });
   const transport = new TcpTransport({
@@ -91,83 +85,62 @@ export async function startCore(deps: CoreDeps): Promise<Core> {
     rpcPort: config.self.rpcPort,
     peers: config.peers,
     faultInjector,
+    onHandlerError: (err) => logger.error({ err }, 'transport handler failed'),
   });
   const quorumTracker = new QuorumTracker(config.peers.map((p) => p.id));
-  const timer = new ElectionTimer({
-    minMs: config.electionTimeoutMs[0],
-    maxMs: config.electionTimeoutMs[1],
-  });
+  const timer = new ElectionTimer({ minMs: config.electionTimeoutMs[0], maxMs: config.electionTimeoutMs[1] });
 
-  let consensus!: ConsensusModule;
-  const rpcClient = new RpcClient({
-    selfId: deps.nodeId,
-    transport,
-    clock,
-    getTerm: () => consensus.currentTerm(),
-    onHigherTerm: async (t) => { await consensus.onHigherTerm(t); },
+  // One TermGate and one RequestIds per node, shared by the client (replies) and the server (requests).
+  const termGate = new TermGate({
+    currentTerm: () => consensus!.currentTerm(),
+    onHigherTerm: async (term) => {
+      await consensus!.onHigherTerm(term);
+    },
   });
+  const requestIds = new RequestIds(deps.nodeId);
+  const rpcClient = new RpcClient({ selfId: deps.nodeId, transport, clock, termGate, requestIds });
   const rpcServer = new RpcServer({
     selfId: deps.nodeId,
     transport,
     clock,
-    termGuard: {
-      currentTerm: () => consensus.currentTerm(),
-      onHigherTerm: async (t) => { await consensus.onHigherTerm(t); },
-    },
+    termGate,
+    requestIds,
+    onHandlerError: (err, env) => logger.error({ err, type: env.type, from: env.senderId }, 'rpc handler failed'),
   });
 
   const electionStub = new ElectionStub(rpcClient, config.rpcTimeoutMs);
   const replicationStub = new ReplicationStub(rpcClient, config.rpcTimeoutMs);
   const forwardStub = new ForwardStub(rpcClient);
 
-  consensus = new ConsensusModule({
-    config,
-    meta,
-    log,
-    timer,
-    electionStub,
-    quorumTracker,
-  });
-  const replication = new ReplicationService({
-    config,
-    meta,
-    log,
-    consensus,
-    replicationStub,
-    quorumTracker,
-    initialAppliedOffset: initialApplied,
-  });
+  const node = new ConsensusModule({ config, meta, log, timer, electionStub, quorumTracker });
+  consensus = node;
+  const replication = new ReplicationService({ config, meta, log, consensus: node, replicationStub, quorumTracker });
   const actionLog = new RaftActionLog({
-    consensus,
+    consensus: node,
     replication,
     log,
-    initialReplayOffset: initialApplied,
+    onHandlerError: (err, entry) => logger.error({ err, offset: entry.offset, type: entry.type }, 'commit handler failed'),
   });
-  const forwardHandler = new ForwardHandler({
-    actionLog,
-    lookupProcessed: deps.lookupProcessed,
-  });
+  const forwardHandler = new ForwardHandler({ actionLog, lookupProcessed: deps.lookupProcessed });
 
+  // Every request type a node can receive has a handler (docs/08 §8.1); Stats* go to the Stats service only.
+  // RequestVote/AppendEntries run inside the TermGate and never wait on an RPC reply.
   rpcServer.register<RequestVoteArgs, RequestVoteReply>(
     'RequestVote',
-    async (_from, env) => (await consensus.handleRequestVote(env.term, env.payload)).reply,
+    async (_from, env) => (await node.handleRequestVote(env.term, env.payload)).reply,
   );
-  rpcServer.register<AppendEntriesArgs, AppendEntriesReply>(
-    'AppendEntries',
-    (_from, env) => replication.handleAppendEntries(env.term, env.payload),
+  rpcServer.register<AppendEntriesArgs, AppendEntriesReply>('AppendEntries', (_from, env) =>
+    replication.handleAppendEntries(env.term, env.payload),
   );
-  rpcServer.register<ForwardArgs, ForwardReply>(
-    'Forward',
-    (_from, env) => forwardHandler.handleForward(env.payload),
-  );
-  rpcServer.register<Record<string, never>, WhoIsGMReply>(
-    'WhoIsGM',
-    () => ({ leaderId: consensus.roleInfo().leaderId, term: consensus.currentTerm() }),
-  );
+  rpcServer.register<ForwardArgs, ForwardReply>('Forward', (_from, env) => forwardHandler.handleForward(env.payload));
+  rpcServer.register<Record<string, never>, WhoIsGMReply>('WhoIsGM', () => ({
+    leaderId: node.roleInfo().leaderId,
+    term: node.currentTerm(),
+  }));
 
   await transport.start();
   replication.start();
-  consensus.start();
+  node.start();
 
   return {
     actionLog,
@@ -176,7 +149,7 @@ export async function startCore(deps: CoreDeps): Promise<Core> {
     forward: forwardStub,
     peers: config.peers.map((p) => p.id),
     status(): NodeStatus {
-      const info = consensus.roleInfo();
+      const info = node.roleInfo();
       return {
         nodeId: deps.nodeId,
         role: info.role,
@@ -193,7 +166,7 @@ export async function startCore(deps: CoreDeps): Promise<Core> {
     },
     async stop(): Promise<void> {
       replication.stop();
-      consensus.stop();
+      node.stop();
       rpcClient.close();
       await transport.stop();
     },

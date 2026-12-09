@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises';
 import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import pino from 'pino';
 import { startCore, type Core } from '../../src/bootstrap/core';
 import type { RawClusterConfig } from '../../src/cluster/cluster-config';
 import { MetaStore } from '../../src/cluster/meta-store';
@@ -12,7 +13,7 @@ import type { LogEntry } from '../../src/shared/ports/action-log.port';
 import type { ProcessedResult } from '../../src/shared/ports/hooks.port';
 import type { ForwardArgs } from '../../src/shared/types/envelope';
 
-/** Test-only stand-in for the game hash algorithm that startCore receives via CoreDeps.hashState. */
+/** Test-only stand-in for the game's canonical JSON + sha256 state hash. */
 function stableJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
   if (value !== null && typeof value === 'object') {
@@ -115,7 +116,7 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
       dataDir,
       lookupProcessed: (requestId) => processed.get(requestId),
       stateHash: () => computeStateHash(committed.map((e) => ({ offset: e.offset, type: e.type }))),
-      hashState: computeStateHash,
+      logger: pino({ level: 'silent' }),
     });
     activeCores.push(core);
 
@@ -129,7 +130,7 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
     return { nodeId, core, committed, processed };
   }
 
-  it('CT-08 elects 1 ready GM over real TCP, answers WhoIsGM, forwards commands, and deduplicates requestId', async () => {
+  it('CT-08-11 elects 1 ready GM over real TCP, answers WhoIsGM, forwards commands, and deduplicates requestId', async () => {
     const { rootDir, configPath } = await setupClusterConfig();
     const nodes = await Promise.all(
       [1, 2, 3].map((id) => bootNode(id, configPath, path.join(rootDir, `node-${id}`))),
@@ -201,13 +202,13 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
     expect(gm.core.status().lastOffset).toBe(committedOffset);
   });
 
-  it('CT-08 initializes lastApplied from snapshot and replays only post-snapshot committed entries', async () => {
+  it('CT-08-12 replays the whole committed log from offset 1 even when a snapshot exists (2PC needs every entry)', async () => {
     const { rootDir, configPath } = await setupClusterConfig();
     const dataDir = path.join(rootDir, 'node-1');
 
     const meta = new MetaStore(dataDir);
     const log = new LogStore(dataDir);
-    const snapshots = new SnapshotStore(dataDir, { hashState: computeStateHash });
+    const snapshots = new SnapshotStore(dataDir);
 
     const entries: LogEntry[] = [
       { term: 1, offset: 1, type: 'NoOp', payload: {} },
@@ -229,19 +230,19 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
     await log.append(entries);
     await meta.save({ currentTerm: 1, votedFor: 1, commitOffset: 3 });
 
-    const snapState = { players: ['p1'] };
+    const state = stableJson({ players: ['p1'] });
     await snapshots.save({
       lastIncludedOffset: 2,
       lastIncludedTerm: 1,
-      state: snapState,
-      stateHash: computeStateHash(snapState),
+      state,
+      stateHash: crypto.createHash('sha256').update(state, 'utf8').digest('hex'),
     });
 
     const node1 = await bootNode(1, configPath, dataDir);
 
-    expect(node1.committed.map((e) => e.offset)).toEqual([3]);
-    expect(node1.core.status().lastApplied).toBe(3);
-    expect(node1.core.status().commitOffset).toBe(3);
-    expect(node1.core.status().lastOffset).toBe(3);
+    // GameNode skips offsets its snapshot covers; the core still delivers them to every handler.
+    expect(node1.committed.map((e) => e.offset)).toEqual([1, 2, 3]);
+    expect((await node1.core.snapshots.load())?.lastIncludedOffset).toBe(2);
+    expect(node1.core.status()).toMatchObject({ lastApplied: 3, commitOffset: 3, lastOffset: 3 });
   });
 });
