@@ -4,8 +4,9 @@ import type { MetaStore } from '../cluster/meta-store';
 import type { QuorumTracker } from '../cluster/quorum-tracker';
 import { NotLeaderError, type LogEntry, type ProposedEntry, type ProposeResult, type RoleInfo } from '../shared/ports/action-log.port';
 import type { AppendEntriesArgs, AppendEntriesReply, NodeId } from '../shared/types/envelope';
-import { ProposalWaiterQueue, computeBacktrackNextOffset, computeNewCommitOffset, findConflictPlan, findFirstOffsetOfTerm } from './log-matcher';
+import { computeBacktrackNextOffset, computeNewCommitOffset, findConflictPlan, findFirstOffsetOfTerm } from './log-matcher';
 import type { LogStore } from './log-store';
+import { ProposalWaiterQueue } from './proposal-waiters';
 
 /** Maximum number of log entries sent in a single `AppendEntries` RPC. */
 export const MAX_BATCH_ENTRIES = 50;

@@ -4,7 +4,6 @@ import { ElectionTimer } from '../../../src/cluster/election-timer';
 import { MetaStore, type FsOps as MetaFsOps } from '../../../src/cluster/meta-store';
 import { QuorumTracker } from '../../../src/cluster/quorum-tracker';
 import {
-  ProposalWaiterQueue,
   computeBacktrackNextOffset,
   computeNewCommitOffset,
   findConflictPlan,
@@ -12,6 +11,7 @@ import {
   findLastOffsetOfTerm,
 } from '../../../src/replication/log-matcher';
 import { LogStore, type FsOps as LogFsOps } from '../../../src/replication/log-store';
+import { ProposalWaiterQueue } from '../../../src/replication/proposal-waiters';
 import {
   MAX_BATCH_ENTRIES,
   ReplicationService,
