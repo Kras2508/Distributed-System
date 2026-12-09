@@ -45,5 +45,7 @@ Ký hiệu: `<<interface>>` là TypeScript interface; `<<pure>>` là hàm/lớp 
 
 <sub>Nguồn PlantUML: [diagrams/04h-admin-client.puml](diagrams/04h-admin-client.puml)</sub>
 
-> Stats service và `TwoPhaseCoordinator` (Could, KR-10) chưa có trong code nên chưa vẽ ở đây; luồng 2PC
-> dự kiến xem docs/07 §7.10.
+> Stats (Could, KR-10): `src/stats/two-phase-coordinator.ts` (chạy trên GM, mỗi bước là một entry
+> `StatsTxPrepare` → `StatsTxDecision` → `StatsTxDone`), `src/stats/stats-participant.ts` (ghi `pending` bền
+> trước khi vote, idempotent theo txId, `--reject` để demo ABORT) và `src/stats/file-store.ts`. Bật bằng
+> `createApp(id, { stats })` khi lõi cụm có RPC client tới Stats (cổng 4100); luồng xem docs/07 §7.10.

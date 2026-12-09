@@ -22,6 +22,7 @@ import { GameGateway } from '../gateway/game.gateway';
 import { GameNode } from '../gateway/game-node';
 import { GameService } from '../gateway/game.service';
 import { TokenService } from '../gateway/token.service';
+import { type StatsClient, TwoPhaseCoordinator } from '../stats/two-phase-coordinator';
 import type { ProcessedLookup, StateHashProvider } from '../shared/ports/hooks.port';
 import type { EntryType } from '../shared/types/entries';
 
@@ -51,6 +52,8 @@ export interface AppOptions {
   onProposed?: (type: EntryType) => void;
   /** process.exit by default; admin /fault/kill and kill-after use it. */
   exit?: (code: number) => void;
+  /** (Could, KR-10) RPC client to the Stats service: when given, the GM records each game result with 2PC. */
+  stats?: StatsClient;
 }
 
 /** App plus handles used by integration tests (CT-07..10) and the admin controller. */
@@ -111,6 +114,7 @@ export function createApp(nodeId: number, opts: AppOptions = {}): WolfApp {
         onError,
         onProposed: opts.onProposed,
       });
+      if (opts.stats) new TwoPhaseCoordinator({ actionLog, stats: opts.stats, onError }).attach();
       const forwarder = new CommandForwarder({
         selfId: nodeId,
         actionLog,
