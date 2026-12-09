@@ -1,6 +1,6 @@
 /**
  * Runs a room of seeded bots until GameEnded (KR-09a). Owner: Kras. Shared by scripts/bots.ts and scripts/measure.ts.
- * Bots join one after another (bot i starts on node i mod 5), the host bot starts the game if asked, and on every
+ * Bots join one after another (bot i starts on node i mod the number of nodes), the host bot starts the game if asked, and on every
  * PhaseStarted each living bot waits a seeded 200–1500 ms and then does one allowed action.
  */
 import { createSeededRng } from '../src/transport/fault-injector';
@@ -77,6 +77,10 @@ export async function playGame(o: GameOptions): Promise<GameResult> {
     else {
       const ack = await host.start();
       o.log?.(`${host.name} start → ${JSON.stringify(ack)}`);
+      if (!ack?.ok) {
+        bots.forEach((x) => x.close());
+        throw new Error(`start refused: ${String(ack?.reason ?? 'no ack')} (a game needs at least 5 players)`);
+      }
     }
   }
   const deadline = Date.now() + (o.timeoutMs ?? 15 * 60_000);
