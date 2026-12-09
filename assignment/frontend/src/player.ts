@@ -6,6 +6,7 @@
  */
 import { io, type Socket } from 'socket.io-client';
 import { NODE_IDS, wsUrl } from './api';
+import { EventDedup } from '../../scripts/event-dedup';
 
 export interface WireEvent {
   offset: number;
@@ -76,11 +77,13 @@ export class PlayerClient {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private viewTimer: ReturnType<typeof setTimeout> | null = null;
   private flushing = false;
+  private readonly dedup: EventDedup;
   private closed = false;
 
   constructor(readonly key: string, name: string, nodeId: number) {
     const saved = JSON.parse(localStorage.getItem(key) ?? 'null') as Partial<PlayerSnapshot> | null;
     this.snap = { name, nodeId, conn: 'connecting', autoFailover: true, lastOffset: 0, clientSeq: 0, events: [], cluster: 'ok', notes: [], ...saved };
+    this.dedup = new EventDedup(this.snap.lastOffset);
     this.connect(this.snap.nodeId);
   }
 
@@ -247,7 +250,7 @@ export class PlayerClient {
       this.note(e.data.status === 'waiting' ? 'Cụm đang chờ GM mới…' : 'Cụm đã có GM');
       return;
     }
-    if (e.offset <= this.snap.lastOffset) return; // duplicate after Resume
+    if (!this.dedup.accept(e)) return; // duplicate after Resume (several events may share one offset)
     const patch: Partial<PlayerSnapshot> = { lastOffset: e.offset, events: [...this.snap.events, e].slice(-MAX_EVENTS) };
     if (e.name === 'PhaseStarted') patch.phaseStartedAt = Date.now();
     this.set(patch);

@@ -4,6 +4,7 @@
  * node, Resume, and resend the pending command with the SAME requestId (docs/08 §8.2, ADR-05/06).
  */
 import { randomUUID } from 'node:crypto';
+import { EventDedup } from './event-dedup';
 
 export interface SavedSession {
   name: string;
@@ -44,21 +45,27 @@ export class TransientAckError extends Error {
 
 export class ClientSession {
   readonly s: SavedSession;
+  private readonly dedup: EventDedup;
 
   constructor(name: string, private readonly store: SessionStore, private readonly newId: () => string = randomUUID) {
     this.s = store.load(name) ?? { name, lastOffset: 0, clientSeq: 0 };
+    this.dedup = new EventDedup(this.s.lastOffset);
   }
 
   get joined(): boolean {
     return Boolean(this.s.playerId && this.s.token);
   }
 
-  /** Records a pushed event; returns false for one already seen (duplicate after Resume). ClusterStatus has offset -1. */
+  /**
+   * Records a pushed event; returns false for one already seen (duplicate after Resume). ClusterStatus has offset -1.
+   * Several events of one entry share an offset (RoleAssigned + WolfTeam, NightResult + SeerResult): see EventDedup.
+   */
   accept(e: WireEvent): boolean {
-    if (e.offset < 0) return true;
-    if (e.offset <= this.s.lastOffset) return false;
-    this.s.lastOffset = e.offset;
-    this.persist();
+    if (!this.dedup.accept(e)) return false;
+    if (e.offset >= 0 && this.s.lastOffset !== this.dedup.lastOffset) {
+      this.s.lastOffset = this.dedup.lastOffset;
+      this.persist();
+    }
     return true;
   }
 
