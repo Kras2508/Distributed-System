@@ -45,7 +45,6 @@ export class ReplicationService {
   private readonly nextOffset = new Map<NodeId, number>();
   private readonly matchOffset = new Map<NodeId, number>();
   private readonly inFlightPeers = new Set<NodeId>();
-  private readonly retryTimers = new Map<NodeId, ReturnType<typeof setTimeout>>();
   private readonly waiterQueue = new ProposalWaiterQueue();
   private readonly commitListeners: Array<(entry: LogEntry) => void> = [];
   private commitOffsetValue: number;
@@ -87,7 +86,7 @@ export class ReplicationService {
   /** Stops heartbeat/retry timers, rejects pending proposals, and clears active GM state. */
   stop(): void {
     this.running = false;
-    this.resetLeaderState(this.consensus.roleInfo().leaderId);
+    this.resetLeaderState(null); // a stopping node is no one's leader hint
   }
 
   /** Proposes a client entry on a ready GM and resolves once committed to a quorum. */
@@ -195,7 +194,6 @@ export class ReplicationService {
     const leaderTerm = this.activeLeaderTerm;
     if (leaderTerm === null || !this.isLeaderInTerm(leaderTerm)) return;
     this.inFlightPeers.add(peerId);
-    this.clearRetryTimer(peerId);
     try {
       const next = this.nextOffset.get(peerId) ?? this.log.lastOffset() + 1;
       const prevOffset = Math.max(0, next - 1);
@@ -217,7 +215,8 @@ export class ReplicationService {
       } else {
         const nextAfter = computeBacktrackNextOffset(this.log, next, res.reply);
         this.nextOffset.set(peerId, nextAfter);
-        if (nextAfter < next && this.isLeaderInTerm(leaderTerm)) this.scheduleRetry(peerId, leaderTerm);
+        // Backtracked: resend at once (no timer) instead of waiting a heartbeat; runs after `finally` frees the peer.
+        if (nextAfter < next) void Promise.resolve().then(() => this.replicateToPeer(peerId));
       }
     } catch {
       // Transient transport/timeout failures are retried on the next heartbeat.
@@ -266,23 +265,8 @@ export class ReplicationService {
     if (this.heartbeatHandle !== null) { this.scheduler.clearInterval(this.heartbeatHandle); this.heartbeatHandle = null; }
   }
 
-  private scheduleRetry(peerId: NodeId, leaderTerm: number): void {
-    this.clearRetryTimer(peerId);
-    this.retryTimers.set(peerId, globalThis.setTimeout(() => {
-      this.retryTimers.delete(peerId);
-      if (this.isLeaderInTerm(leaderTerm)) void this.replicateToPeer(peerId);
-    }, 0));
-  }
-
-  private clearRetryTimer(peerId: NodeId): void {
-    const handle = this.retryTimers.get(peerId);
-    if (handle !== undefined) { globalThis.clearTimeout(handle); this.retryTimers.delete(peerId); }
-  }
-
   private resetLeaderState(leaderId: NodeId | null): void {
     this.clearHeartbeat();
-    for (const handle of this.retryTimers.values()) globalThis.clearTimeout(handle);
-    this.retryTimers.clear();
     this.activeLeaderTerm = null;
     this.noOpOffset = null;
     this.waiterQueue.rejectAll(leaderId, 'NOT_LEADER');

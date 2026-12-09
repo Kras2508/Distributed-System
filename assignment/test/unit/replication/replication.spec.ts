@@ -93,6 +93,12 @@ function makeEntry(offset: number, term: number, targetId = `p${offset}`): LogEn
   };
 }
 
+/**
+ * Waits until the service is idle. Stubs and FsOps here are in-memory promises, so every step (RPC, append,
+ * retry) is a microtask, and Node drains all microtasks before a setImmediate callback: no wall-clock wait.
+ */
+const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
 function makeManualScheduler(): {
   scheduler: IntervalScheduler;
   callbacks: Array<{ id: number; cb: () => void; ms: number }>;
@@ -394,7 +400,7 @@ describe('LogMatcher and ReplicationService (UT-M4-02)', () => {
     // Make node 1 GM in term 2.
     await consensus.onElectionTimeout();
     // Wait for async NoOp append + immediate replicateNow().
-    await new Promise((r) => setTimeout(r, 0));
+    await settle();
 
     expect(consensus.roleInfo().role).toBe('GM');
     expect(log.lastOffset()).toBe(121);
@@ -434,17 +440,16 @@ describe('LogMatcher and ReplicationService (UT-M4-02)', () => {
     });
     nodeB.service.start();
     await nodeB.consensus.onElectionTimeout();
-    await new Promise((r) => setTimeout(r, 0));
+    await settle();
     rejectFirst = false;
 
-    nodeB.sentCalls.length = 0;
-    await nodeB.service.replicateNow();
-
-    expect(nodeB.sentCalls).toHaveLength(2);
-    for (const call of nodeB.sentCalls) {
-      expect(call.args.prevOffset).toBe(0);
-      expect(call.args.entries.length).toBe(MAX_BATCH_ENTRIES);
-      expect(call.args.entries.length).toBeLessThanOrEqual(50);
+    // Each peer rejects the first send (prevOffset 120, before the NoOp); the immediate retry resends from offset 1,
+    // capped at MAX_BATCH_ENTRIES, and nothing more goes out until the next heartbeat.
+    for (const peer of [2, 3]) {
+      const sent = nodeB.sentCalls.filter((c) => c.to === peer);
+      expect(sent.map((c) => c.args.prevOffset)).toEqual([120, 0]);
+      expect(sent[1].args.entries).toHaveLength(MAX_BATCH_ENTRIES);
+      expect(sent[1].args.entries[0].offset).toBe(1);
     }
     expect(nodeB.service.peerProgress().get(2)).toEqual({ nextOffset: 51, matchOffset: 50 });
 
@@ -465,26 +470,34 @@ describe('LogMatcher and ReplicationService (UT-M4-02)', () => {
 
   it('UT-M4-02-09 GM backtracks via conflictTerm/conflictOffset, handles RPC errors, and steps down on higher term', async () => {
     let mode: 'conflictTerm' | 'throw' | 'higherTerm' = 'conflictTerm';
-    const { consensus, service } = await createNode({
+    const { consensus, service, sentCalls } = await createNode({
       selfId: 1,
       nodeIds: [1, 2, 3],
       initialTerm: 2,
-      initialEntries: [makeEntry(1, 1), makeEntry(2, 1), makeEntry(3, 2)],
+      initialEntries: [makeEntry(1, 1), makeEntry(2, 1), makeEntry(3, 2), makeEntry(4, 2), makeEntry(5, 2)],
       appendEntriesImpl: async (to, args) => {
         if (mode === 'throw') throw new Error('network down');
         if (mode === 'higherTerm') return { term: 9, reply: { success: false, lastOffset: 0 } };
+        // Peer 2 has a term-1 entry where the leader has term 2 (from offset 3); peer 3 matches up to offset 3.
         if (to === 2 && args.prevOffset >= 3) {
-          return { term: 3, reply: { success: false, lastOffset: 2, conflictTerm: 1, conflictOffset: 1 } };
+          return { term: 3, reply: { success: false, lastOffset: 4, conflictTerm: 1, conflictOffset: 1 } };
         }
-        return { term: 3, reply: { success: false, lastOffset: 0 } };
+        if (to === 3 && args.prevOffset > 3) return { term: 3, reply: { success: false, lastOffset: 3 } };
+        const last = args.entries.length > 0 ? args.entries[args.entries.length - 1].offset : args.prevOffset;
+        return { term: 3, reply: { success: true, lastOffset: last } };
       },
     });
     service.start();
-    await consensus.onElectionTimeout();
-    await new Promise((r) => setTimeout(r, 0));
+    await consensus.onElectionTimeout(); // GM in term 3, NoOp at offset 6
+    await settle();
 
-    expect(service.peerProgress().get(2)?.nextOffset).toBe(3);
-    expect(service.peerProgress().get(3)?.nextOffset).toBe(3);
+    const prevOffsetsTo = (peer: number) => sentCalls.filter((c) => c.to === peer).map((c) => c.args.prevOffset);
+    // conflictTerm 1 jumps peer 2 past the leader's whole term-2 run; peer 3 (no hint) steps back one by one.
+    expect(prevOffsetsTo(2)).toEqual([5, 2]);
+    expect(prevOffsetsTo(3)).toEqual([5, 4, 3]);
+    expect(service.peerProgress().get(2)).toEqual({ nextOffset: 7, matchOffset: 6 });
+    expect(service.peerProgress().get(3)).toEqual({ nextOffset: 7, matchOffset: 6 });
+    expect(service.commitOffset()).toBe(6);
 
     mode = 'throw';
     await service.replicateNow();
@@ -553,7 +566,7 @@ describe('LogMatcher and ReplicationService (UT-M4-02)', () => {
     expect(service.lastApplied()).toBe(2);
 
     await consensus.onElectionTimeout();
-    await new Promise((r) => setTimeout(r, 0));
+    await settle();
 
     expect(consensus.roleInfo().role).toBe('GM');
     expect(consensus.roleInfo().ready).toBe(true);
@@ -596,7 +609,7 @@ describe('Propose, Raft Figure 8 Commit, and Backtrack Retry (UT-M4-03)', () => 
     service.start();
 
     await consensus.onElectionTimeout();
-    await new Promise((r) => setTimeout(r, 20));
+    await settle();
 
     expect(consensus.roleInfo().role).toBe('GM');
     expect(consensus.currentTerm()).toBe(4);
@@ -650,7 +663,7 @@ describe('Propose, Raft Figure 8 Commit, and Backtrack Retry (UT-M4-03)', () => 
 
     // Become GM in term 2, but NoOp has not committed yet -> NOT_READY.
     await consensus.onElectionTimeout();
-    await new Promise((r) => setTimeout(r, 10));
+    await settle();
     expect(consensus.roleInfo().role).toBe('GM');
     expect(consensus.roleInfo().ready).toBe(false);
 
@@ -683,7 +696,7 @@ describe('Propose, Raft Figure 8 Commit, and Backtrack Retry (UT-M4-03)', () => 
     service.start();
 
     await consensus.onElectionTimeout();
-    await new Promise((r) => setTimeout(r, 10));
+    await settle();
     expect(consensus.roleInfo().ready).toBe(true);
 
     let p1Settled = false;
@@ -700,7 +713,7 @@ describe('Propose, Raft Figure 8 Commit, and Backtrack Retry (UT-M4-03)', () => 
         return res;
       });
 
-    await new Promise((r) => setTimeout(r, 10));
+    await settle();
     expect(p1Settled).toBe(false);
     expect(log.lastOffset()).toBe(2);
 
@@ -719,7 +732,7 @@ describe('Propose, Raft Figure 8 Commit, and Backtrack Retry (UT-M4-03)', () => 
       clientSeq: 2,
       payload: { targetId: 'p2' },
     });
-    await new Promise((r) => setTimeout(r, 10));
+    await settle();
 
     await service.handleAppendEntries(5, {
       leaderId: 2,
@@ -753,6 +766,33 @@ describe('Propose, Raft Figure 8 Commit, and Backtrack Retry (UT-M4-03)', () => 
     expect(overwrittenErr).toBeInstanceOf(NotLeaderError);
 
     service.stop();
+  });
+
+  it('UT-M4-03-05 stop() rejects pending proposals with no leader hint, not the stopping node itself', async () => {
+    let acks = true;
+    const { consensus, service } = await createNode({
+      selfId: 1,
+      nodeIds: [1, 2, 3],
+      initialTerm: 1,
+      appendEntriesImpl: async (_to, args) => {
+        const last = args.entries.length > 0 ? args.entries[args.entries.length - 1].offset : args.prevOffset;
+        return { term: 2, reply: { success: acks, lastOffset: acks ? last : 0 } };
+      },
+    });
+    service.start();
+    await consensus.onElectionTimeout();
+    await settle();
+    expect(consensus.roleInfo()).toMatchObject({ role: 'GM', ready: true });
+
+    acks = false; // the entry cannot reach a quorum, so the proposal stays pending
+    const pending = service.propose({ type: 'NoOp', payload: {} });
+    const outcome = pending.catch((err: unknown) => err);
+    await settle();
+    service.stop();
+
+    const err = await outcome;
+    expect(err).toBeInstanceOf(NotLeaderError);
+    expect(err).toMatchObject({ leaderId: null, reason: 'NOT_LEADER' });
   });
 
   it('UT-M4-03-04 triggers immediate backtrack retry on conflict without waiting for heartbeat interval', async () => {
