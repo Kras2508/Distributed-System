@@ -17,7 +17,8 @@
     "diagrams": "bash scripts/render-diagrams.sh",
     "test:arch": "jest test/architecture",
     "test:ci": "jest --coverage && node scripts/check-coverage.mjs",
-    "demo:sim": "ts-node scripts/demo/sim.ts"
+    "demo:sim": "ts-node scripts/demo/sim.ts",
+    "measure": "ts-node scripts/measure.ts"
   },
   "engines": {
     "node": ">=22"

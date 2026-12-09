@@ -51,6 +51,13 @@ cd frontend && npm install && npm run dev   # mở http://localhost:5173
 
 Chi tiết và kịch bản demo: [frontend/README.md](frontend/README.md).
 
+Bot và đo số liệu (mỗi lần chạy cần khởi động lại cụm vì một cụm chỉ chơi một ván):
+
+```bash
+npm run bots -- 6 --start --retry 0.3 --seed 42   # 6 bot tự chơi trọn ván (bỏ --start nếu người thật làm chủ phòng)
+npm run measure -- perf | dup | ct09               # CH-04, CH-05, CT-09 + so stateHash sau mỗi pha → report/measurements.csv
+```
+
 ## Cấu trúc mã nguồn
 
 ```

@@ -1,7 +1,8 @@
 /**
  * One seeded bot player (KR-09a): the same client protocol as the CLI (ClientSession), plus random but allowed
  * actions. Owner: Kras. Used by scripts/bots.ts (demo) and scripts/measure.ts (CH-04, CH-05, CON-04, CON-05).
- *  - every choice (delay, target, duplicate retry) comes from the seeded rng, so a run can be repeated by seed;
+ *  - every choice (delay, target, duplicate retry) comes from the bot's own seeded rng; the network still decides the
+ *    order of events, so the same seed gives the same kind of run, not an identical one;
  *  - with probability `retryPct` a bot resends a command it already got an ack for, with the SAME requestId
  *    (the network-level duplicate of NFR-CON-02); the cluster must answer with the same offset and log it once;
  *  - on disconnect or ack timeout it moves to the next node, sends Resume and resends the pending command.
@@ -147,6 +148,11 @@ export class Bot {
     return this.run(`vote ${targetName}`);
   }
 
+  /** Sends one raw night action (the latency test uses it as a rule-rejected but fully replicated write). */
+  async nightAction(verb: 'kill' | 'protect' | 'inspect', targetName: string): Promise<Record<string, unknown> | null> {
+    return this.run(`${verb} ${targetName}`);
+  }
+
   close(): void {
     this.socket?.removeAllListeners();
     this.socket?.disconnect();
@@ -177,7 +183,8 @@ export class Bot {
           return ack;
         } catch (err) {
           this.o.log?.(`${this.o.name}: ${err instanceof TransientAckError ? err.reason : (err as Error).message} on ${this.node}, switching node`);
-          this.nodeIdx = (this.nodeIdx + 1) % this.o.urls.length;
+          // A dropped socket already moved nodeIdx (disconnect handler); only skip ahead when the node is still up.
+          if (this.socket?.connected) this.nodeIdx = (this.nodeIdx + 1) % this.o.urls.length;
           await this.connect().catch(() => sleep(500));
         }
       }
