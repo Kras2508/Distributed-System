@@ -15,6 +15,8 @@ export interface GameOptions {
   /** The host bot starts the game once every bot has joined (needs ≥ 5 players in the room). */
   start: boolean;
   namePrefix?: string;
+  /** Default true: each living bot acts on every PhaseStarted. false: the caller drives the bots. */
+  autoAct?: boolean;
   timeoutMs?: number;
   onAck?: BotOptions['onAck'];
   onEvent?: (bot: Bot, e: WireEvent) => void;
@@ -51,7 +53,7 @@ export async function playGame(o: GameOptions): Promise<GameResult> {
       onEvent: (b, e) => {
         o.onEvent?.(b, e);
         if (e.name === 'GameEnded') winner = (e.data as { winner: string }).winner;
-        if (e.name === 'PhaseStarted') {
+        if (e.name === 'PhaseStarted' && o.autoAct !== false) {
           const delay = 200 + Math.floor(rng() * 1300);
           setTimeout(() => void b.act().catch((err: unknown) => o.log?.(`${b.name}: ${String(err)}`)), delay);
         }

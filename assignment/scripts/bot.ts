@@ -147,6 +147,11 @@ export class Bot {
     return this.run(`vote ${targetName}`);
   }
 
+  /** Sends one raw night action (the latency test uses it as a rule-rejected but fully replicated write). */
+  async nightAction(verb: 'kill' | 'protect' | 'inspect', targetName: string): Promise<Record<string, unknown> | null> {
+    return this.run(`${verb} ${targetName}`);
+  }
+
   close(): void {
     this.socket?.removeAllListeners();
     this.socket?.disconnect();
