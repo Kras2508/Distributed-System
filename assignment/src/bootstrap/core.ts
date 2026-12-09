@@ -47,6 +47,11 @@ export interface CoreDeps {
   onSnapshotDiscarded?: (reason: string) => void;
   /** Node logger (default: pino with `{ nodeId, term, lamport }` on every line, FR-M5-03). */
   logger?: Logger;
+  /**
+   * A commit handler threw, so this node's state may now differ from the others': fail-stop (default: exit the
+   * process; on restart the node rebuilds its state from the log). Tests pass a spy.
+   */
+  onFatal?: (err: unknown) => void;
 }
 
 export interface Core {
@@ -73,6 +78,8 @@ export async function startCore(deps: CoreDeps): Promise<Core> {
   const clock = new LamportClock();
   let consensus: ConsensusModule | undefined;
   const logger = deps.logger ?? createNodeLogger({ nodeId: deps.nodeId, clock, getTerm: () => consensus?.currentTerm() ?? 0 });
+
+  const onFatal = deps.onFatal ?? (() => process.exit(1));
 
   const meta = new MetaStore(deps.dataDir);
   const log = new LogStore(deps.dataDir);
@@ -124,7 +131,10 @@ export async function startCore(deps: CoreDeps): Promise<Core> {
     consensus: node,
     replication,
     log,
-    onHandlerError: (err, entry) => logger.error({ err, offset: entry.offset, type: entry.type }, 'commit handler failed'),
+    onHandlerError: (err, entry) => {
+      logger.fatal({ err, offset: entry.offset, type: entry.type }, 'commit handler failed, stopping the node');
+      onFatal(err);
+    },
   });
   const forwardHandler = new ForwardHandler({ actionLog, lookupProcessed: deps.lookupProcessed });
 

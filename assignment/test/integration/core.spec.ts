@@ -4,7 +4,7 @@ import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import pino from 'pino';
-import { startCore, type Core } from '../../src/bootstrap/core';
+import { startCore, type Core, type CoreDeps } from '../../src/bootstrap/core';
 import { startStatsServer, type StatsServer } from '../../src/bootstrap/stats-rpc';
 import type { RawClusterConfig } from '../../src/cluster/cluster-config';
 import { MetaStore } from '../../src/cluster/meta-store';
@@ -110,7 +110,12 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
     return { rootDir, configPath };
   }
 
-  async function bootNode(nodeId: number, configPath: string, dataDir: string): Promise<NodeHarness> {
+  async function bootNode(
+    nodeId: number,
+    configPath: string,
+    dataDir: string,
+    extra: Partial<CoreDeps> = {},
+  ): Promise<NodeHarness> {
     const committed: LogEntry[] = [];
     const processed = new Map<string, ProcessedResult>();
     const core = await startCore({
@@ -120,6 +125,7 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
       lookupProcessed: (requestId) => processed.get(requestId),
       stateHash: () => computeStateHash(committed.map((e) => ({ offset: e.offset, type: e.type }))),
       logger: pino({ level: 'silent' }),
+      ...extra,
     });
     activeCores.push(core);
 
@@ -248,6 +254,28 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
     expect(node1.committed.map((e) => e.offset)).toEqual([1, 2, 3]);
     expect((await node1.core.snapshots.load())?.lastIncludedOffset).toBe(2);
     expect(node1.core.status()).toMatchObject({ lastApplied: 3, commitOffset: 3, lastOffset: 3 });
+  });
+
+  it('CT-08-14 a commit handler that throws fail-stops the node through onFatal (it must not run on with a diverged state)', async () => {
+    const { rootDir, configPath } = await setupClusterConfig();
+    const dataDir = path.join(rootDir, 'node-1');
+    const log = new LogStore(dataDir);
+    await log.append([
+      { term: 1, offset: 1, type: 'NoOp', payload: {} },
+      { term: 1, offset: 2, type: 'PlayerJoined', requestId: 'r-1', payload: { playerId: 'p1', name: 'A', tokenHash: 'h1' } },
+    ]);
+    await new MetaStore(dataDir).save({ currentTerm: 1, votedFor: 1, commitOffset: 2 });
+
+    const onFatal = jest.fn();
+    const node1 = await bootNode(1, configPath, dataDir, { onFatal });
+    expect(onFatal).not.toHaveBeenCalled();
+
+    const boom = new Error('apply failed');
+    node1.core.actionLog.onCommitted((entry) => {
+      if (entry.offset === 2) throw boom;
+    });
+    expect(onFatal).toHaveBeenCalledTimes(1);
+    expect(onFatal).toHaveBeenCalledWith(boom);
   });
 
   it('CT-08-13 core.stats runs PREPARE and the decision against the Stats service over TCP, stamped with the GM term', async () => {
