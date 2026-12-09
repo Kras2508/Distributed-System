@@ -39,14 +39,18 @@ function createFakeScheduler(): {
   scheduler: TimerScheduler;
   scheduledCount: () => number;
   clearedCount: () => number;
+  /** Runs the most recently scheduled callback, as if its timeout expired. */
+  fireLast: () => void;
 } {
   let nextId = 1;
   let scheduled = 0;
   let cleared = 0;
+  let last: (() => void) | null = null;
   return {
     scheduler: {
-      setTimeout(): TimerHandle {
+      setTimeout(cb: () => void): TimerHandle {
         scheduled += 1;
+        last = cb;
         return nextId++;
       },
       clearTimeout(): void {
@@ -55,6 +59,7 @@ function createFakeScheduler(): {
     },
     scheduledCount: () => scheduled,
     clearedCount: () => cleared,
+    fireLast: () => last?.(),
   };
 }
 
@@ -167,7 +172,7 @@ describe('ConsensusModule RequestVote & Log Comparison', () => {
     it('UT-M3-01-01 rejects stale term (< currentTerm), returns currentTerm without modifying votedFor or resetting timer', async () => {
       const { meta, timer, fakeClock, consensus } = await createHarness();
       await meta.save({ currentTerm: 5, votedFor: 2 });
-      timer.start(() => undefined);
+      consensus.start();
       const scheduledBefore = fakeClock.scheduledCount();
 
       const changes: RoleInfo[] = [];
@@ -200,7 +205,7 @@ describe('ConsensusModule RequestVote & Log Comparison', () => {
     it('UT-M3-01-02 grants vote when votedFor is null, resets running timer, and awaits FsOps.sync() before resolving', async () => {
       const { meta, timer, fakeClock, mockFs, consensus } = await createHarness({ useMockFs: true });
       await meta.save({ currentTerm: 2, votedFor: null });
-      timer.start(() => undefined);
+      consensus.start();
       const scheduledBefore = fakeClock.scheduledCount();
       const syncsBefore = mockFs!.syncCount();
 
@@ -241,10 +246,33 @@ describe('ConsensusModule RequestVote & Log Comparison', () => {
       expect(fakeClock.clearedCount()).toBe(1);
     });
 
+    it('UT-M3-01-06 a timeout that fires while a granted vote is being persisted is stale and starts no election', async () => {
+      const { meta, fakeClock, mockFs, consensus } = await createHarness({ useMockFs: true });
+      await meta.save({ currentTerm: 2, votedFor: null });
+      consensus.start();
+      const scheduledBefore = fakeClock.scheduledCount();
+
+      const releaseSync = mockFs!.enableSyncGate();
+      const vote = consensus.handleRequestVote(2, { candidateId: 3, lastLogTerm: 0, lastLogOffset: 0 });
+      for (let i = 0; i < 10; i += 1) {
+        await Promise.resolve();
+      }
+      // The timer expires while the vote holds the mutex: onElectionTimeout queues behind it.
+      fakeClock.fireLast();
+      releaseSync();
+      expect((await vote).reply).toEqual({ granted: true });
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(consensus.roleInfo()).toMatchObject({ role: 'BACKUP', term: 2 });
+      expect(meta.votedFor).toBe(3);
+      // Re-armed by the vote and again by the stale timeout, so the node still times out later.
+      expect(fakeClock.scheduledCount()).toBe(scheduledBefore + 2);
+    });
+
     it('UT-M3-01-03 rejects a second different candidate in the same term and idempotently grants the same candidate', async () => {
       const { meta, timer, fakeClock, consensus } = await createHarness();
       await meta.save({ currentTerm: 3, votedFor: null });
-      timer.start(() => undefined);
+      consensus.start();
 
       const first = await consensus.handleRequestVote(3, {
         candidateId: 2,
@@ -449,7 +477,7 @@ describe('ConsensusModule RequestVote & Log Comparison', () => {
   });
 
   describe('UT-M3-04 QuorumTracker, Election & Check-Quorum', () => {
-    it('UT-M3-04-01 QuorumTracker tracks recordHeard, hasQuorum across window, reset, and peerStatuses', () => {
+    it('UT-M3-04-21 QuorumTracker tracks recordHeard, hasQuorum across window, reset, and peerStatuses', () => {
       let nowMs = 1000;
       const tracker = new QuorumTracker([2, 3, 4, 5], () => nowMs);
 
@@ -500,7 +528,7 @@ describe('ConsensusModule RequestVote & Log Comparison', () => {
       expect(zeroTracker.hasQuorum(2, 1500)).toBe(false);
     });
 
-    it('UT-M3-04-02 GM stays GM when majority responds within window and steps down with onRoleChanged on missed quorum', async () => {
+    it('UT-M3-04-22 GM stays GM when majority responds within window and steps down with onRoleChanged on missed quorum', async () => {
       jest.useFakeTimers();
       jest.setSystemTime(1000);
       try {
@@ -573,7 +601,7 @@ describe('ConsensusModule RequestVote & Log Comparison', () => {
       }
     });
 
-    it('UT-M3-04-05 a ready GM seeing a higher term drops to BACKUP before the new term is persisted', async () => {
+    it('UT-M3-04-25 a ready GM seeing a higher term drops to BACKUP before the new term is persisted', async () => {
       jest.useFakeTimers();
       jest.setSystemTime(1000);
       try {
@@ -621,7 +649,7 @@ describe('ConsensusModule RequestVote & Log Comparison', () => {
       }
     });
 
-    it('UT-M3-04-03 candidate saves term/votedFor before sending RequestVote and only counts matching-term granted replies', async () => {
+    it('UT-M3-04-23 candidate saves term/votedFor before sending RequestVote and only counts matching-term granted replies', async () => {
       const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wolfnet-vote-count-'));
       tempDirs.push(dir);
       const { config } = makeRawConfig(1);
@@ -660,7 +688,7 @@ describe('ConsensusModule RequestVote & Log Comparison', () => {
       expect(consensus.roleInfo()).toEqual({ role: 'GM', term: 2, leaderId: 1, ready: false });
     });
 
-    it('UT-M3-04-04 candidate steps down on higher-term reply or acknowledgeLeader, and stop() halts timeouts', async () => {
+    it('UT-M3-04-24 candidate steps down on higher-term reply or acknowledgeLeader, and stop() halts timeouts', async () => {
       const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'wolfnet-stepdown-'));
       tempDirs.push(dir);
       const { config } = makeRawConfig(1);
@@ -685,7 +713,7 @@ describe('ConsensusModule RequestVote & Log Comparison', () => {
 
       // Next timeout starts term 5 as CANDIDATE; peer replies in term 5 with granted: false -> stays CANDIDATE.
       replyTerm = 5;
-      timer.start(() => undefined);
+      consensus.start();
       await consensus.onElectionTimeout();
       expect(consensus.roleInfo().role).toBe('CANDIDATE');
       expect(consensus.currentTerm()).toBe(5);
