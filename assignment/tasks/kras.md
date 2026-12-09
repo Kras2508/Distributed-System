@@ -184,7 +184,7 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
-| ☐ | `KR-09a` Bot có seed, retry 30% | 2 | — |
+| ☑ | `KR-09a` Bot có seed, retry 30% | 2 | — |
 | ☐ | `KR-09b` `measure.ts`: CH-04, CH-05, kiểm hash từng pha, CT-09 trên Docker | 2 | — |
 
 ## KR-10 · (Could) Stats service + 2PC — 10/12, chỉ khi M3 đạt sớm
