@@ -245,7 +245,7 @@ export class ReplicationService {
       const entry = this.log.get(nextOffset);
       if (!entry) break;
       this.lastAppliedValue = nextOffset;
-      for (const listener of this.commitListeners) listener(entry);
+      for (const listener of [...this.commitListeners]) listener(entry);
     }
   }
 

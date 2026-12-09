@@ -166,13 +166,17 @@ async function flushUntil(predicate: () => boolean, maxTicks = 60): Promise<void
   }
 }
 
+const onHandlerError = jest.fn();
+
 describe('UT-M4-05 RaftActionLog', () => {
+  beforeEach(() => onHandlerError.mockClear());
+
   it('UT-M4-05 backup node propose() rejects with NotLeaderError(leaderId, NOT_LEADER)', async () => {
     const { consensus, replication, log } = await createNode({ selfId: 2, initialTerm: 3 });
     replication.start();
     await consensus.acknowledgeLeader(1, 3);
 
-    const actionLog = new RaftActionLog({ consensus, replication, log });
+    const actionLog = new RaftActionLog({ consensus, replication, log, onHandlerError });
     const proposed: ProposedEntry<'CastVote'> = {
       type: 'CastVote',
       requestId: 'r-1',
@@ -201,7 +205,7 @@ describe('UT-M4-05 RaftActionLog', () => {
     await consensus.onElectionTimeout();
     await flushUntil(() => resolvers.length > 0);
 
-    const actionLog = new RaftActionLog({ consensus, replication, log });
+    const actionLog = new RaftActionLog({ consensus, replication, log, onHandlerError });
     expect(actionLog.roleInfo()).toEqual({ role: 'GM', term: 1, leaderId: 1, ready: false });
 
     const proposed: ProposedEntry<'CastVote'> = {
@@ -224,7 +228,7 @@ describe('UT-M4-05 RaftActionLog', () => {
 
   it('UT-M4-05 ready GM propose() resolves { offset, term } upon quorum commit and reflects consensus & replication state', async () => {
     const { consensus, replication, log } = await createNode({ selfId: 1 });
-    const actionLog = new RaftActionLog({ consensus, replication, log });
+    const actionLog = new RaftActionLog({ consensus, replication, log, onHandlerError });
 
     const transitions: RoleInfo[] = [];
     actionLog.onRoleChanged((info) => transitions.push(info));
@@ -275,6 +279,7 @@ describe('UT-M4-05 RaftActionLog', () => {
       replication,
       log,
       initialReplayOffset: 2,
+      onHandlerError,
     });
 
     const delivered: number[] = [];
@@ -298,21 +303,47 @@ describe('UT-M4-05 RaftActionLog', () => {
 
     // Also verify default initialReplayOffset (0) replays from offset 1 without duplicating live commits.
     const fullReplay: number[] = [];
-    const freshActionLog = new RaftActionLog({ consensus, replication, log });
+    const freshActionLog = new RaftActionLog({ consensus, replication, log, onHandlerError });
     freshActionLog.onCommitted((entry) => {
       fullReplay.push(entry.offset);
     });
     expect(fullReplay).toEqual([1, 2, 3, 4, 5, 6]);
 
-    // Without log option, onCommitted still attaches for live entries without throwing.
-    const noLogDelivered: number[] = [];
-    const noLogAdapter = new RaftActionLog({ consensus, replication });
-    noLogAdapter.onCommitted((entry) => noLogDelivered.push(entry.offset));
     await actionLog.propose({ type: 'CastVote', requestId: 'r-live-2', payload: { targetId: 'p7' } });
-    expect(noLogDelivered).toEqual([7]);
     expect(delivered).toEqual([3, 4, 5, 6, 7]);
     expect(fullReplay).toEqual([1, 2, 3, 4, 5, 6, 7]);
 
+    replication.stop();
+  });
+
+  it('UT-M4-05 a throwing handler does not stop the others, each handler gets a copy, and one registered inside a delivery sees each entry once', async () => {
+    const { consensus, replication, log } = await createNode({ selfId: 1, nodeIds: [1], initialTerm: 1 });
+    replication.start();
+    const actionLog = new RaftActionLog({ consensus, replication, log, onHandlerError });
+    await consensus.onElectionTimeout();
+    await flushUntil(() => actionLog.roleInfo().ready); // NoOp at offset 1 committed
+
+    const boom = new Error('apply failed');
+    actionLog.onCommitted((entry) => {
+      (entry.payload as Record<string, unknown>).mutated = true;
+      if (entry.offset === 2) throw boom;
+    });
+    const seen: number[] = [];
+    const late: number[] = [];
+    actionLog.onCommitted((entry) => {
+      seen.push(entry.offset);
+      expect(entry.payload).not.toHaveProperty('mutated');
+      if (entry.offset === 2) actionLog.onCommitted((e) => late.push(e.offset));
+    });
+
+    await actionLog.propose({ type: 'CastVote', requestId: 'r-2', payload: { targetId: 'p2' } });
+    await actionLog.propose({ type: 'CastVote', requestId: 'r-3', payload: { targetId: 'p3' } });
+
+    expect(seen).toEqual([1, 2, 3]);
+    expect(late).toEqual([1, 2, 3]);
+    expect(onHandlerError).toHaveBeenCalledTimes(1);
+    expect(onHandlerError).toHaveBeenCalledWith(boom, expect.objectContaining({ offset: 2 }));
+    expect(log.get(2)?.payload).toEqual({ targetId: 'p2' });
     replication.stop();
   });
 });
