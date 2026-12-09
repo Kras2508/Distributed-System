@@ -60,8 +60,12 @@ async function findGm(timeoutMs = 10_000): Promise<Status> {
   throw new Error('no ready GM');
 }
 
-/** NFR-CON-04: once every live node has applied the same offset, all stateHashes must be equal. */
-const hashChecks = { done: 0, bad: 0 };
+/**
+ * NFR-CON-04: once every live node has applied the same offset, all stateHashes must be equal. Checks run while the
+ * game goes on; main() awaits all of them, and a check that never sees the nodes agree on an offset counts as failed.
+ */
+const hashChecks = { done: 0, bad: 0, timedOut: 0 };
+const pendingChecks: Promise<void>[] = [];
 async function checkHashes(label: string): Promise<void> {
   const end = Date.now() + 5000;
   while (Date.now() < end) {
@@ -77,12 +81,14 @@ async function checkHashes(label: string): Promise<void> {
     }
     await sleep(150);
   }
+  hashChecks.timedOut += 1;
+  console.log(`  ✖ nodes never agreed on an offset after ${label} (hash not compared)`);
 }
 
 function onPhase(bot: Bot, e: { name: string; data: unknown }): void {
   if (bot.name.endsWith('1') && (e.name === 'PhaseStarted' || e.name === 'GameEnded')) {
     const d = e.data as { phase?: string; round?: number };
-    void checkHashes(e.name === 'GameEnded' ? 'GameEnded' : `${d.phase} ${d.round}`);
+    pendingChecks.push(checkHashes(e.name === 'GameEnded' ? 'GameEnded' : `${d.phase} ${d.round}`));
   }
 }
 
@@ -137,7 +143,10 @@ async function perf(): Promise<void> {
   const secs = (Date.now() - t0) / 1000;
   record('clients', senders.length);
   record('commands', lat.length);
-  record('accepted', ok);
+  // Valid votes: every living client except the quiet one; the dead and the quiet client are rejected by the rules.
+  const expected = alive.filter((b) => b !== quiet).length * cmds;
+  record('accepted', ok, ok === expected);
+  record('accepted_expected', expected);
   record('rejected_by_rules', rejected);
   record('throughput_cmd_per_s', (lat.length / secs).toFixed(1));
   record('p50_ms', pct(lat, 50));
@@ -149,22 +158,26 @@ async function perf(): Promise<void> {
 /** CH-05: bots resend 30% of acked commands with the same requestId, and the GM is killed when day 1 starts. */
 async function dup(): Promise<void> {
   const players = Number(arg('players', '8'));
-  let killed = false;
-  const killGm = async () => {
+  let killTask: Promise<boolean> | null = null;
+  /** true only once the GM's admin endpoint stops answering, i.e. the node is really down. */
+  const killGm = async (): Promise<boolean> => {
     const gm = await findGm().catch(() => null);
-    if (!gm) return;
-    await http(`${adminOf(gm.nodeId)}/fault/kill`, {});
-    console.log(`  · killed GM node ${gm.nodeId} (term ${gm.term}) at the start of day 1`);
+    if (!gm || !(await http(`${adminOf(gm.nodeId)}/fault/kill`, {}))) return false;
+    for (let i = 0; i < 20; i++) {
+      if (!(await http<Status>(`${adminOf(gm.nodeId)}/status`))) {
+        console.log(`  · killed GM node ${gm.nodeId} (term ${gm.term}) at the start of day 1`);
+        return true;
+      }
+      await sleep(150);
+    }
+    return false;
   };
   const res = await playGame({
     urls, count: players, seed, retryPct: Number(arg('retry', '0.3')), start: true,
     onEvent: (b, e) => {
       onPhase(b, e);
       const d = e.data as { phase?: string; round?: number };
-      if (!killed && e.name === 'PhaseStarted' && d.phase === 'DAY' && d.round === 1) {
-        killed = true;
-        void killGm();
-      }
+      if (!killTask && e.name === 'PhaseStarted' && d.phase === 'DAY' && d.round === 1) killTask = killGm();
     },
   });
   await sleep(1500);
@@ -176,6 +189,7 @@ async function dup(): Promise<void> {
     worst = Math.max(worst, dupes);
     console.log(`  · node ${node}: ${entries.length} entries, ${ids.length} with requestId, ${dupes} duplicate`);
   }
+  const killed = killTask ? await killTask : false;
   record('gm_killed', killed, killed);
   record('game_ended', res.ended, res.ended);
   record('duplicates_sent', res.bots.reduce((n, b) => n + b.duplicatesSent, 0));
@@ -192,17 +206,20 @@ async function ct09(): Promise<void> {
   const res = await playGame({ urls, count: players, seed, retryPct: 0, start: true, onEvent: onPhase });
   await sleep(1500);
   const after = await statuses();
-  record('gm_killed', after.every((s) => s.nodeId !== gm.nodeId), after.every((s) => s.nodeId !== gm.nodeId));
+  const gone = after.length > 0 && after.every((s) => s.nodeId !== gm.nodeId);
+  record('gm_killed', gone, gone);
   const entries = [...(await committedLogs()).values()].sort((a, b) => b.length - a.length)[0] ?? [];
   const resolved = new Map<number, number>();
   let saved = true;
   let kill: string | null = null;
   let protect: string | null = null;
+  let open = false;
   for (const e of entries) {
     const p = e.payload ?? {};
-    if (e.type === 'PhaseStarted' && p.phase === 'NIGHT') [kill, protect] = [null, null];
-    if (e.type === 'NightAction' && p.kind === 'kill') kill = String(p.targetId);
-    if (e.type === 'NightAction' && p.kind === 'protect') protect = String(p.targetId);
+    if (e.type === 'PhaseStarted') [kill, protect, open] = [null, null, p.phase === 'NIGHT'];
+    if (e.type === 'PhaseClosed') open = false; // actions after the barrier are rejected (PHASE_CLOSED): ignore them
+    if (open && e.type === 'NightAction' && p.kind === 'kill') kill = String(p.targetId); // the last wolf entry counts
+    if (open && e.type === 'NightAction' && p.kind === 'protect') protect = String(p.targetId);
     if (e.type === 'NightResolved') {
       resolved.set(Number(p.round), (resolved.get(Number(p.round)) ?? 0) + 1);
       if (kill && kill === protect && (p.deaths as string[]).includes(kill)) saved = false; // "dead and saved"
@@ -223,7 +240,9 @@ async function main(): Promise<void> {
   }
   console.log(`measure ${test}, seed ${seed}, ${urls.length} nodes`);
   await tests[test]();
-  record('hash_checks', hashChecks.done);
+  await Promise.all(pendingChecks);
+  record('hash_checks', hashChecks.done, hashChecks.done > 0);
+  record('hash_checks_timed_out', hashChecks.timedOut, hashChecks.timedOut === 0);
   record('hash_mismatches', hashChecks.bad, hashChecks.bad === 0);
   console.log(failures === 0 ? 'PASS' : `FAIL (${failures})`);
   process.exit(failures === 0 ? 0 : 1);
