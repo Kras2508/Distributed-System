@@ -198,7 +198,7 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
 | ☐ | `KR-10a` Stats participant (file, `--reject`) | 2 | UT-M6-03 |
-| ☐ | `KR-10b` TwoPhaseCoordinator (prepare/commit/abort, ghi quyết định) | 3 | UT-M6-03 |
+| ☑ | `KR-10b` TwoPhaseCoordinator (prepare/commit/abort, ghi quyết định) | 3 | UT-M6-03 |
 
 ## KR-11 · Báo cáo + slide + video — 10–12/12
 - Không có code, không cần test.
