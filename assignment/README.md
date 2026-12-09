@@ -35,11 +35,21 @@ không trùng, không mâu thuẫn**.
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Quy trình git, branch, PR, code style | — |
 | [REVIEW.md](REVIEW.md) | Checklist review PR (Claude dùng tự động) | — |
 | [tasks/claude-review.md](tasks/claude-review.md) | Cài và dùng Claude tự review PR | — |
+| [frontend/README.md](frontend/README.md) | Giao diện web để demo (người chơi + cụm + tiêm lỗi + log) | — |
 
 Mọi diagram trong `docs/` viết bằng PlantUML (UML chuẩn, trắng đen, nét vẽ tay) ở `docs/diagrams/*.puml`;
 ảnh PNG nằm ở `docs/diagrams/png/` và được nhúng vào markdown. Sửa `.puml` xong thì chạy
 `scripts/render-uml.sh [file.puml…]` (dùng `plantuml` cài sẵn, nếu không có thì chạy qua podman/docker).
 Hình tiếng Anh của báo cáo nằm ở `report/diagrams/*.puml` (danh sách: `report/diagrams.md`); build lại hình + PDF: `npm run diagrams`.
+
+## Giao diện demo
+
+```bash
+npm run demo:sim                       # cụm 5 node mô phỏng (khi lõi Raft chưa xong); hoặc docker compose up
+cd frontend && npm install && npm run dev   # mở http://localhost:5173
+```
+
+Chi tiết và kịch bản demo: [frontend/README.md](frontend/README.md).
 
 ## Cấu trúc mã nguồn
 

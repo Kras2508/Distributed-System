@@ -16,7 +16,8 @@
     "merge-logs": "ts-node scripts/merge-logs.ts",
     "diagrams": "bash scripts/render-diagrams.sh",
     "test:arch": "jest test/architecture",
-    "test:ci": "jest --coverage && node scripts/check-coverage.mjs"
+    "test:ci": "jest --coverage && node scripts/check-coverage.mjs",
+    "demo:sim": "ts-node scripts/demo/sim.ts"
   },
   "engines": {
     "node": ">=22"
