@@ -9,6 +9,16 @@ export interface NodeInfo {
   adminPort: number;
 }
 
+/** The Stats service (2PC participant, Could): reached over the same TCP RPC as the nodes (docs/03, port 4100). */
+export interface StatsEndpoint {
+  /** NodeId it uses in envelopes; must differ from every node id (default 100). */
+  id: NodeId;
+  host: string;
+  rpcPort: number;
+}
+
+export const DEFAULT_STATS_ID = 100;
+
 export interface PhaseDeadlineConfig {
   NIGHT: number;
   DAY: number;
@@ -20,6 +30,8 @@ export interface RawClusterConfig {
   rpcTimeoutMs: number;
   phaseDeadlineMs: PhaseDeadlineConfig;
   nodes: NodeInfo[];
+  /** Optional: without it the cluster runs without the Stats service. */
+  stats?: { id?: NodeId; host: string; rpcPort: number };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -59,6 +71,16 @@ function parseNodeInfo(raw: unknown, index: number): NodeInfo {
   };
 }
 
+function parseStats(raw: unknown): StatsEndpoint {
+  if (!isRecord(raw)) throw new Error('Invalid cluster config: stats must be an object');
+  const id = raw.id ?? DEFAULT_STATS_ID;
+  if (typeof id !== 'number' || !Number.isInteger(id)) throw new Error('Invalid cluster config: stats.id must be an integer');
+  if (typeof raw.host !== 'string' || raw.host.trim().length === 0) {
+    throw new Error('Invalid cluster config: stats.host must be a non-empty string');
+  }
+  return { id, host: raw.host, rpcPort: assertPort(raw.rpcPort, 'stats.rpcPort') };
+}
+
 function parseRawConfig(raw: unknown): RawClusterConfig {
   if (!isRecord(raw)) {
     throw new Error('Invalid cluster config: expected an object');
@@ -90,6 +112,7 @@ function parseRawConfig(raw: unknown): RawClusterConfig {
     throw new Error('Invalid cluster config: nodes must be a non-empty array');
   }
   const nodes = raw.nodes.map((entry, idx) => parseNodeInfo(entry, idx));
+  const stats = raw.stats === undefined ? undefined : parseStats(raw.stats);
 
   return {
     heartbeatMs,
@@ -97,6 +120,7 @@ function parseRawConfig(raw: unknown): RawClusterConfig {
     rpcTimeoutMs,
     phaseDeadlineMs,
     nodes,
+    ...(stats ? { stats } : {}),
   };
 }
 
@@ -111,6 +135,8 @@ export class ClusterConfig {
   public readonly electionTimeoutMs: readonly [number, number];
   public readonly rpcTimeoutMs: number;
   public readonly phaseDeadlineMs: Readonly<PhaseDeadlineConfig>;
+  /** The Stats service, if configured. */
+  public readonly stats: Readonly<StatsEndpoint> | null;
 
   private readonly nodesById: Map<NodeId, NodeInfo>;
 
@@ -121,6 +147,11 @@ export class ClusterConfig {
         throw new Error(`Invalid cluster config: duplicate node id ${node.id}`);
       }
       byId.set(node.id, Object.freeze({ ...node }));
+    }
+
+    const stats = parsed.stats ? { id: parsed.stats.id ?? DEFAULT_STATS_ID, host: parsed.stats.host, rpcPort: parsed.stats.rpcPort } : null;
+    if (stats && byId.has(stats.id)) {
+      throw new Error(`Invalid cluster config: stats.id ${stats.id} is also a node id`);
     }
 
     const self = byId.get(selfId);
@@ -136,6 +167,15 @@ export class ClusterConfig {
     this.electionTimeoutMs = Object.freeze([parsed.electionTimeoutMs[0], parsed.electionTimeoutMs[1]] as const);
     this.rpcTimeoutMs = parsed.rpcTimeoutMs;
     this.phaseDeadlineMs = Object.freeze({ ...parsed.phaseDeadlineMs });
+    this.stats = stats ? Object.freeze(stats) : null;
+  }
+
+  /** Loads the config as seen by the Stats service: the nodes it answers, and its own endpoint. */
+  static async statsFromFile(filePath: string): Promise<{ stats: Readonly<StatsEndpoint>; nodes: readonly NodeInfo[] }> {
+    const parsed = parseRawConfig(JSON.parse(await readFile(filePath, 'utf8')));
+    const config = new ClusterConfig(parsed, parsed.nodes[0].id);
+    if (!config.stats) throw new Error('Invalid cluster config: no stats endpoint');
+    return { stats: config.stats, nodes: config.allNodes };
   }
 
   /**

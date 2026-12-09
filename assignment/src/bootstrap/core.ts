@@ -30,10 +30,12 @@ import type {
   WhoIsGMReply,
 } from '../shared/types/envelope';
 import type { NodeStatus } from '../shared/types/status';
+import type { StatsClient } from '../stats/two-phase-coordinator';
 import { FaultInjector } from '../transport/fault-injector';
 import { RequestIds, RpcClient, RpcServer, TermGate } from '../transport/rpc';
 import { ElectionStub, ForwardStub, ReplicationStub } from '../transport/stubs';
 import { TcpTransport } from '../transport/tcp-transport';
+import { createStatsClient } from './stats-rpc';
 
 export interface CoreDeps {
   nodeId: number;
@@ -54,6 +56,8 @@ export interface Core {
   forward: ForwardPort;
   /** Id các node khác, để CommandForwarder hỏi WhoIsGM lần lượt. */
   peers: number[];
+  /** RPC client to the Stats service (2PC, KR-10); undefined when cluster.json has no `stats` entry. */
+  stats?: StatsClient;
   status(): NodeStatus;
   stop(): Promise<void>;
 }
@@ -83,7 +87,8 @@ export async function startCore(deps: CoreDeps): Promise<Core> {
     selfId: deps.nodeId,
     host: config.self.host,
     rpcPort: config.self.rpcPort,
-    peers: config.peers,
+    // The Stats service is one more TCP peer (its replies come back over it); it never takes part in Raft.
+    peers: config.stats ? [...config.peers, config.stats] : config.peers,
     faultInjector,
     onHandlerError: (err) => logger.error({ err }, 'transport handler failed'),
   });
@@ -148,6 +153,7 @@ export async function startCore(deps: CoreDeps): Promise<Core> {
     faults: faultInjector,
     forward: forwardStub,
     peers: config.peers.map((p) => p.id),
+    ...(config.stats ? { stats: createStatsClient(rpcClient, config.stats.id) } : {}),
     status(): NodeStatus {
       const info = node.roleInfo();
       return {

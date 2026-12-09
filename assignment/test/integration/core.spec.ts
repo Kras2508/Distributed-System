@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import pino from 'pino';
 import { startCore, type Core } from '../../src/bootstrap/core';
+import { startStatsServer, type StatsServer } from '../../src/bootstrap/stats-rpc';
 import type { RawClusterConfig } from '../../src/cluster/cluster-config';
 import { MetaStore } from '../../src/cluster/meta-store';
 import { LogStore } from '../../src/replication/log-store';
@@ -12,6 +13,7 @@ import { SnapshotStore } from '../../src/replication/snapshot-store';
 import type { LogEntry } from '../../src/shared/ports/action-log.port';
 import type { ProcessedResult } from '../../src/shared/ports/hooks.port';
 import type { ForwardArgs } from '../../src/shared/types/envelope';
+import { StatsParticipant, type StatsData } from '../../src/stats/stats-participant';
 
 /** Test-only stand-in for the game's canonical JSON + sha256 state hash. */
 function stableJson(value: unknown): string {
@@ -85,10 +87,10 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
     );
   });
 
-  async function setupClusterConfig(): Promise<{ rootDir: string; configPath: string }> {
+  async function setupClusterConfig(withStats = false): Promise<{ rootDir: string; configPath: string }> {
     const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'wolfnet-ct08-'));
     tempDirs.push(rootDir);
-    const ports = await reserveFreePorts(3);
+    const ports = await reserveFreePorts(4);
     const rawConfig: RawClusterConfig = {
       heartbeatMs: 40,
       electionTimeoutMs: [150, 300],
@@ -101,6 +103,7 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
         rpcPort: ports[idx],
         adminPort: 5001 + idx,
       })),
+      ...(withStats ? { stats: { host: '127.0.0.1', rpcPort: ports[3] } } : {}),
     };
     const configPath = path.join(rootDir, 'cluster.json');
     await fs.writeFile(configPath, JSON.stringify(rawConfig), 'utf8');
@@ -153,6 +156,7 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
     expect(gmStatus.ready).toBe(true);
     expect(gmStatus.leaderId).toBe(gm.nodeId);
     expect(gm.core.peers).toEqual([1, 2, 3].filter((id) => id !== gm.nodeId));
+    expect(gm.core.stats).toBeUndefined(); // no `stats` entry in cluster.json
 
     const whoIsGmReply = await backup.core.forward.whoIsGM(gm.nodeId, 1000);
     expect(whoIsGmReply).toEqual({ leaderId: gm.nodeId, term: gmStatus.term });
@@ -244,5 +248,38 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
     expect(node1.committed.map((e) => e.offset)).toEqual([1, 2, 3]);
     expect((await node1.core.snapshots.load())?.lastIncludedOffset).toBe(2);
     expect(node1.core.status()).toMatchObject({ lastApplied: 3, commitOffset: 3, lastOffset: 3 });
+  });
+
+  it('CT-08-13 core.stats runs PREPARE and the decision against the Stats service over TCP, stamped with the GM term', async () => {
+    const { rootDir, configPath } = await setupClusterConfig(true);
+    let data: StatsData | null = null;
+    const participant = new StatsParticipant({
+      load: async () => (data ? structuredClone(data) : null),
+      save: async (d) => {
+        data = structuredClone(d);
+      },
+    });
+    const statsServer: StatsServer = await startStatsServer({ configPath, participant });
+    try {
+      const nodes = await Promise.all([1, 2, 3].map((id) => bootNode(id, configPath, path.join(rootDir, `node-${id}`))));
+      await waitFor(() => nodes.some((n) => n.core.status().role === 'GM' && n.core.status().ready), 5000);
+      const gm = nodes.find((n) => n.core.status().role === 'GM')!;
+      const stats = gm.core.stats!;
+      expect(gm.core.peers).not.toContain(100); // Stats is a TCP peer, not a cluster member
+
+      const result = { winner: 'WOLVES', gameEndedOffset: 7 };
+      expect(await stats.prepare('game-7', result, 1000)).toBe('VOTE-COMMIT');
+      expect(data!.pending).toEqual({ 'game-7': result });
+      expect(await stats.decide('game-7', 'COMMIT', 1000)).toBe(true);
+      expect(data!.committed).toEqual({ 'game-7': result });
+      expect(statsServer.term()).toBe(gm.core.status().term);
+
+      // Stats down: no reply reads as no vote / no ack, never as an exception.
+      await statsServer.stop();
+      expect(await stats.prepare('game-8', { winner: 'VILLAGE', gameEndedOffset: 9 }, 200)).toBeNull();
+      expect(await stats.decide('game-8', 'ABORT', 200)).toBe(false);
+    } finally {
+      await statsServer.stop();
+    }
   });
 });
