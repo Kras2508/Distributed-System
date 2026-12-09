@@ -52,7 +52,7 @@ export interface AppOptions {
   onProposed?: (type: EntryType) => void;
   /** process.exit by default; admin /fault/kill and kill-after use it. */
   exit?: (code: number) => void;
-  /** (Could, KR-10) RPC client to the Stats service: when given, the GM records each game result with 2PC. */
+  /** (Could, KR-10) RPC client to the Stats service; overrides core.stats (tests). The GM records results with 2PC. */
   stats?: StatsClient;
 }
 
@@ -114,7 +114,8 @@ export function createApp(nodeId: number, opts: AppOptions = {}): WolfApp {
         onError,
         onProposed: opts.onProposed,
       });
-      if (opts.stats) new TwoPhaseCoordinator({ actionLog, stats: opts.stats, onError }).attach();
+      const stats = opts.stats ?? core.stats; // core.stats exists when cluster.json has a `stats` entry
+      if (stats) new TwoPhaseCoordinator({ actionLog, stats, onError }).attach();
       const forwarder = new CommandForwarder({
         selfId: nodeId,
         actionLog,

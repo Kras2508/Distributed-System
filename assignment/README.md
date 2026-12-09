@@ -56,6 +56,7 @@ Bot và đo số liệu (mỗi lần chạy cần khởi động lại cụm vì
 ```bash
 npm run bots -- 6 --start --retry 0.3 --seed 42   # 6 bot tự chơi trọn ván (bỏ --start nếu người thật làm chủ phòng)
 npm run measure -- perf | dup | ct09               # CH-04, CH-05, CT-09 + so stateHash sau mỗi pha → report/measurements.csv
+npm run stats [-- --reject]                        # Stats service (2PC, cổng 4100): ghi kết quả ván vào data/stats-data.json
 ```
 
 ## Cấu trúc mã nguồn
