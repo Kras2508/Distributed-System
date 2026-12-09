@@ -56,6 +56,17 @@ describe('UT-M8-03 client session: pendingUnacked and resend with the same reque
     expect(store.saved).toEqual(expect.objectContaining({ pending: undefined, lastOffset: 7 }));
   });
 
+  it('UT-M8-03 client: several events of one entry share an offset and are all accepted once (RoleAssigned + WolfTeam)', () => {
+    const s = new ClientSession('x', memStore({ name: 'x', playerId: 'p', token: 't', lastOffset: 3, clientSeq: 1 }), ids());
+    expect(s.accept({ offset: 9, topic: 'player:p', name: 'RoleAssigned', data: 0 })).toBe(true);
+    expect(s.accept({ offset: 9, topic: 'wolves', name: 'WolfTeam', data: 0 })).toBe(true);
+    expect(s.accept({ offset: 9, topic: 'wolves', name: 'WolfTeam', data: 0 })).toBe(false);
+    expect(s.accept({ offset: 8, topic: 'game', name: 'PlayerJoined', data: 0 })).toBe(false);
+    expect(s.accept({ offset: 12, topic: 'game', name: 'NightResult', data: 0 })).toBe(true);
+    expect(s.accept({ offset: 12, topic: 'player:p', name: 'SeerResult', data: 0 })).toBe(true);
+    expect(s.s.lastOffset).toBe(12);
+  });
+
   it('UT-M8-03 client: accept drops duplicates, keeps ClusterStatus (offset -1), and usage errors do not touch clientSeq', () => {
     const s = new ClientSession('x', memStore({ name: 'x', playerId: 'p', token: 't', lastOffset: 3, clientSeq: 1 }), ids());
     expect(s.accept({ offset: 3, topic: 'game', name: 'A', data: 0 })).toBe(false);

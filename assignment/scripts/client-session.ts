@@ -44,6 +44,8 @@ export class TransientAckError extends Error {
 
 export class ClientSession {
   readonly s: SavedSession;
+  /** Events already accepted at lastOffset in this process; null = lastOffset came from disk (fully seen). */
+  private seenAtLast: Set<string> | null = null;
 
   constructor(name: string, private readonly store: SessionStore, private readonly newId: () => string = randomUUID) {
     this.s = store.load(name) ?? { name, lastOffset: 0, clientSeq: 0 };
@@ -53,11 +55,23 @@ export class ClientSession {
     return Boolean(this.s.playerId && this.s.token);
   }
 
-  /** Records a pushed event; returns false for one already seen (duplicate after Resume). ClusterStatus has offset -1. */
+  /**
+   * Records a pushed event; returns false for one already seen (duplicate after Resume). ClusterStatus has offset -1.
+   * One entry can produce several events with the SAME offset (GameStarted → RoleAssigned + WolfTeam, NightResolved →
+   * NightResult + SeerResult), so an event at lastOffset is new unless that topic/name was already seen at that offset.
+   * A lastOffset loaded from disk counts as fully seen (Resume only sends events with offset > lastOffset).
+   */
   accept(e: WireEvent): boolean {
     if (e.offset < 0) return true;
-    if (e.offset <= this.s.lastOffset) return false;
+    const key = `${e.topic}/${e.name}`;
+    if (e.offset < this.s.lastOffset) return false;
+    if (e.offset === this.s.lastOffset) {
+      if (!this.seenAtLast || this.seenAtLast.has(key)) return false;
+      this.seenAtLast.add(key);
+      return true;
+    }
     this.s.lastOffset = e.offset;
+    this.seenAtLast = new Set([key]);
     this.persist();
     return true;
   }

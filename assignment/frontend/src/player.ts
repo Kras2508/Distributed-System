@@ -76,6 +76,8 @@ export class PlayerClient {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private viewTimer: ReturnType<typeof setTimeout> | null = null;
   private flushing = false;
+  /** Events accepted at lastOffset in this page load; null = lastOffset was restored (fully seen). */
+  private seenAtLast: Set<string> | null = null;
   private closed = false;
 
   constructor(readonly key: string, name: string, nodeId: number) {
@@ -247,7 +249,14 @@ export class PlayerClient {
       this.note(e.data.status === 'waiting' ? 'Cụm đang chờ GM mới…' : 'Cụm đã có GM');
       return;
     }
-    if (e.offset <= this.snap.lastOffset) return; // duplicate after Resume
+    // One entry can produce several events with the same offset (RoleAssigned + WolfTeam, NightResult + SeerResult):
+    // an event at lastOffset is new unless that topic/name was already seen there (same rule as ClientSession.accept).
+    if (e.offset < this.snap.lastOffset) return;
+    const key = `${e.topic}/${e.name}`;
+    if (e.offset === this.snap.lastOffset) {
+      if (!this.seenAtLast || this.seenAtLast.has(key)) return;
+      this.seenAtLast.add(key);
+    } else this.seenAtLast = new Set([key]);
     const patch: Partial<PlayerSnapshot> = { lastOffset: e.offset, events: [...this.snap.events, e].slice(-MAX_EVENTS) };
     if (e.name === 'PhaseStarted') patch.phaseStartedAt = Date.now();
     this.set(patch);
