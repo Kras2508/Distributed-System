@@ -11,13 +11,14 @@ import {
   findLastOffsetOfTerm,
 } from '../../../src/replication/log-matcher';
 import { LogStore, type FsOps as LogFsOps } from '../../../src/replication/log-store';
+import { ProposalWaiterQueue } from '../../../src/replication/proposal-waiters';
 import {
   MAX_BATCH_ENTRIES,
   ReplicationService,
   type IntervalScheduler,
   type ReplicationRpcStub,
 } from '../../../src/replication/replication.service';
-import type { LogEntry } from '../../../src/shared/ports/action-log.port';
+import { NotLeaderError, type LogEntry, type ProposedEntry, type ProposeResult } from '../../../src/shared/ports/action-log.port';
 import type { AppendEntriesArgs, AppendEntriesReply, NodeId } from '../../../src/shared/types/envelope';
 
 function createMemoryFsOps(): MetaFsOps & LogFsOps {
@@ -91,6 +92,12 @@ function makeEntry(offset: number, term: number, targetId = `p${offset}`): LogEn
     payload: { targetId },
   };
 }
+
+/**
+ * Waits until the service is idle. Stubs and FsOps here are in-memory promises, so every step (RPC, append,
+ * retry) is a microtask, and Node drains all microtasks before a setImmediate callback: no wall-clock wait.
+ */
+const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
 function makeManualScheduler(): {
   scheduler: IntervalScheduler;
@@ -393,7 +400,7 @@ describe('LogMatcher and ReplicationService (UT-M4-02)', () => {
     // Make node 1 GM in term 2.
     await consensus.onElectionTimeout();
     // Wait for async NoOp append + immediate replicateNow().
-    await new Promise((r) => setTimeout(r, 0));
+    await settle();
 
     expect(consensus.roleInfo().role).toBe('GM');
     expect(log.lastOffset()).toBe(121);
@@ -433,17 +440,16 @@ describe('LogMatcher and ReplicationService (UT-M4-02)', () => {
     });
     nodeB.service.start();
     await nodeB.consensus.onElectionTimeout();
-    await new Promise((r) => setTimeout(r, 0));
+    await settle();
     rejectFirst = false;
 
-    nodeB.sentCalls.length = 0;
-    await nodeB.service.replicateNow();
-
-    expect(nodeB.sentCalls).toHaveLength(2);
-    for (const call of nodeB.sentCalls) {
-      expect(call.args.prevOffset).toBe(0);
-      expect(call.args.entries.length).toBe(MAX_BATCH_ENTRIES);
-      expect(call.args.entries.length).toBeLessThanOrEqual(50);
+    // Each peer rejects the first send (prevOffset 120, before the NoOp); the immediate retry resends from offset 1,
+    // capped at MAX_BATCH_ENTRIES, and nothing more goes out until the next heartbeat.
+    for (const peer of [2, 3]) {
+      const sent = nodeB.sentCalls.filter((c) => c.to === peer);
+      expect(sent.map((c) => c.args.prevOffset)).toEqual([120, 0]);
+      expect(sent[1].args.entries).toHaveLength(MAX_BATCH_ENTRIES);
+      expect(sent[1].args.entries[0].offset).toBe(1);
     }
     expect(nodeB.service.peerProgress().get(2)).toEqual({ nextOffset: 51, matchOffset: 50 });
 
@@ -464,26 +470,34 @@ describe('LogMatcher and ReplicationService (UT-M4-02)', () => {
 
   it('UT-M4-02-09 GM backtracks via conflictTerm/conflictOffset, handles RPC errors, and steps down on higher term', async () => {
     let mode: 'conflictTerm' | 'throw' | 'higherTerm' = 'conflictTerm';
-    const { consensus, service } = await createNode({
+    const { consensus, service, sentCalls } = await createNode({
       selfId: 1,
       nodeIds: [1, 2, 3],
       initialTerm: 2,
-      initialEntries: [makeEntry(1, 1), makeEntry(2, 1), makeEntry(3, 2)],
+      initialEntries: [makeEntry(1, 1), makeEntry(2, 1), makeEntry(3, 2), makeEntry(4, 2), makeEntry(5, 2)],
       appendEntriesImpl: async (to, args) => {
         if (mode === 'throw') throw new Error('network down');
         if (mode === 'higherTerm') return { term: 9, reply: { success: false, lastOffset: 0 } };
+        // Peer 2 has a term-1 entry where the leader has term 2 (from offset 3); peer 3 matches up to offset 3.
         if (to === 2 && args.prevOffset >= 3) {
-          return { term: 3, reply: { success: false, lastOffset: 2, conflictTerm: 1, conflictOffset: 1 } };
+          return { term: 3, reply: { success: false, lastOffset: 4, conflictTerm: 1, conflictOffset: 1 } };
         }
-        return { term: 3, reply: { success: false, lastOffset: 0 } };
+        if (to === 3 && args.prevOffset > 3) return { term: 3, reply: { success: false, lastOffset: 3 } };
+        const last = args.entries.length > 0 ? args.entries[args.entries.length - 1].offset : args.prevOffset;
+        return { term: 3, reply: { success: true, lastOffset: last } };
       },
     });
     service.start();
-    await consensus.onElectionTimeout();
-    await new Promise((r) => setTimeout(r, 0));
+    await consensus.onElectionTimeout(); // GM in term 3, NoOp at offset 6
+    await settle();
 
-    expect(service.peerProgress().get(2)?.nextOffset).toBe(3);
-    expect(service.peerProgress().get(3)?.nextOffset).toBe(3);
+    const prevOffsetsTo = (peer: number) => sentCalls.filter((c) => c.to === peer).map((c) => c.args.prevOffset);
+    // conflictTerm 1 jumps peer 2 past the leader's whole term-2 run; peer 3 (no hint) steps back one by one.
+    expect(prevOffsetsTo(2)).toEqual([5, 2]);
+    expect(prevOffsetsTo(3)).toEqual([5, 4, 3]);
+    expect(service.peerProgress().get(2)).toEqual({ nextOffset: 7, matchOffset: 6 });
+    expect(service.peerProgress().get(3)).toEqual({ nextOffset: 7, matchOffset: 6 });
+    expect(service.commitOffset()).toBe(6);
 
     mode = 'throw';
     await service.replicateNow();
@@ -552,12 +566,264 @@ describe('LogMatcher and ReplicationService (UT-M4-02)', () => {
     expect(service.lastApplied()).toBe(2);
 
     await consensus.onElectionTimeout();
-    await new Promise((r) => setTimeout(r, 0));
+    await settle();
 
     expect(consensus.roleInfo().role).toBe('GM');
     expect(consensus.roleInfo().ready).toBe(true);
     expect(service.commitOffset()).toBe(3);
     expect(replayed).toEqual([1, 2, 3]);
+    service.stop();
+  });
+});
+
+describe('Propose, Raft Figure 8 Commit, and Backtrack Retry (UT-M4-03)', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('UT-M4-03-01 enforces Raft Figure 8: never commits old-term entry by counting until a current-term entry reaches majority', async () => {
+    let allowTerm4Commit = false;
+    const { log, consensus, service } = await createNode({
+      selfId: 1,
+      nodeIds: [1, 2, 3, 4, 5],
+      initialTerm: 3,
+      initialCommit: 1,
+      initialEntries: [makeEntry(1, 1), makeEntry(2, 2, 'fig8')],
+      appendEntriesImpl: async (to, args) => {
+        if (to === 2 || to === 3) {
+          if (!allowTerm4Commit && args.prevOffset >= 2) {
+            return { term: 4, reply: { success: false, lastOffset: 1, conflictOffset: 2 } };
+          }
+          if (!allowTerm4Commit) {
+            // Peers 2 and 3 acknowledge only up to offset 2 (term 2), not offset 3 (term 4).
+            return { term: 4, reply: { success: true, lastOffset: 2 } };
+          }
+          const last = args.entries.length > 0 ? args.entries[args.entries.length - 1].offset : args.prevOffset;
+          return { term: 4, reply: { success: true, lastOffset: last } };
+        }
+        return { term: 4, reply: { success: false, lastOffset: 1, conflictOffset: 2 } };
+      },
+    });
+    const committed: number[] = [];
+    service.onCommitted((entry) => committed.push(entry.offset));
+    service.start();
+
+    await consensus.onElectionTimeout();
+    await settle();
+
+    expect(consensus.roleInfo().role).toBe('GM');
+    expect(consensus.currentTerm()).toBe(4);
+    expect(log.termAt(2)).toBe(2);
+    expect(log.get(3)?.type).toBe('NoOp');
+    expect(log.termAt(3)).toBe(4);
+
+    // Majority (self + peers 2 & 3 = 3/5) has matchOffset >= 2, but term-4 NoOp at offset 3 is not yet on majority.
+    expect(service.peerProgress().get(2)?.matchOffset).toBe(2);
+    expect(service.peerProgress().get(3)?.matchOffset).toBe(2);
+    expect(service.commitOffset()).toBe(1);
+    expect(consensus.roleInfo().ready).toBe(false);
+
+    // Once term-4 NoOp at offset 3 replicates to majority, both offset 2 and offset 3 commit together.
+    allowTerm4Commit = true;
+    await service.replicateNow();
+
+    expect(service.commitOffset()).toBe(3);
+    expect(service.lastApplied()).toBe(3);
+    expect(committed).toEqual([1, 2, 3]);
+    expect(consensus.roleInfo().ready).toBe(true);
+    service.stop();
+  });
+
+  it('UT-M4-03-02 rejects propose with NOT_LEADER on backup/stopped and NOT_READY before NoOp commits', async () => {
+    let allowAck = false;
+    const { consensus, service } = await createNode({
+      selfId: 1,
+      nodeIds: [1, 2, 3],
+      initialTerm: 1,
+      appendEntriesImpl: async () => {
+        if (!allowAck) {
+          return { term: 2, reply: { success: false, lastOffset: 0 } };
+        }
+        return { term: 2, reply: { success: true, lastOffset: 1 } };
+      },
+    });
+
+    const sample: ProposedEntry<'CastVote'> = {
+      type: 'CastVote',
+      requestId: 'req-gate',
+      clientId: 'c1',
+      clientSeq: 1,
+      payload: { targetId: 'p2' },
+    };
+
+    // Stopped / Backup rejects with NOT_LEADER.
+    await expect(service.propose(sample)).rejects.toMatchObject({ reason: 'NOT_LEADER' });
+    service.start();
+    await expect(service.propose(sample)).rejects.toMatchObject({ reason: 'NOT_LEADER' });
+
+    // Become GM in term 2, but NoOp has not committed yet -> NOT_READY.
+    await consensus.onElectionTimeout();
+    await settle();
+    expect(consensus.roleInfo().role).toBe('GM');
+    expect(consensus.roleInfo().ready).toBe(false);
+
+    await expect(service.propose(sample)).rejects.toMatchObject({ reason: 'NOT_READY' });
+
+    // Once NoOp commits, ready becomes true.
+    allowAck = true;
+    await service.replicateNow();
+    expect(consensus.roleInfo().ready).toBe(true);
+    service.stop();
+    await expect(service.propose(sample)).rejects.toMatchObject({ reason: 'NOT_LEADER' });
+  });
+
+  it('UT-M4-03-03 resolves propose only after quorum commit, applies in order, and rejects pending waiters on step-down or overwrite', async () => {
+    const deferredReplies: Array<() => void> = [];
+    const { log, consensus, service } = await createNode({
+      selfId: 1,
+      nodeIds: [1, 2, 3],
+      initialTerm: 1,
+      appendEntriesImpl: async (_to, args) => {
+        const last = args.entries.length > 0 ? args.entries[args.entries.length - 1].offset : args.prevOffset;
+        if (args.entries.some((e) => e.type === 'CastVote')) {
+          await new Promise<void>((resolve) => deferredReplies.push(resolve));
+        }
+        return { term: consensus.currentTerm(), reply: { success: true, lastOffset: last } };
+      },
+    });
+    const applied: number[] = [];
+    service.onCommitted((entry) => applied.push(entry.offset));
+    service.start();
+
+    await consensus.onElectionTimeout();
+    await settle();
+    expect(consensus.roleInfo().ready).toBe(true);
+
+    let p1Settled = false;
+    const p1 = service
+      .propose({
+        type: 'CastVote',
+        requestId: 'r1',
+        clientId: 'c1',
+        clientSeq: 1,
+        payload: { targetId: 'p1' },
+      })
+      .then((res) => {
+        p1Settled = true;
+        return res;
+      });
+
+    await settle();
+    expect(p1Settled).toBe(false);
+    expect(log.lastOffset()).toBe(2);
+
+    while (deferredReplies.length > 0) {
+      deferredReplies.shift()?.();
+    }
+    const res1 = await p1;
+    expect(res1).toEqual({ offset: 2, term: 2 });
+    expect(applied).toEqual([1, 2]);
+
+    // Pending propose rejects with NotLeaderError when GM steps down before commit.
+    const p2 = service.propose({
+      type: 'CastVote',
+      requestId: 'r2',
+      clientId: 'c1',
+      clientSeq: 2,
+      payload: { targetId: 'p2' },
+    });
+    await settle();
+
+    await service.handleAppendEntries(5, {
+      leaderId: 2,
+      prevTerm: 2,
+      prevOffset: 2,
+      entries: [],
+      commitOffset: 2,
+    });
+
+    await expect(p2).rejects.toBeInstanceOf(NotLeaderError);
+    while (deferredReplies.length > 0) {
+      deferredReplies.shift()?.();
+    }
+
+    // ProposalWaiterQueue rejects overwritten waiter if termAt(offset) !== waiter.term.
+    const queue = new ProposalWaiterQueue();
+    let overwrittenResult: ProposeResult | null = null;
+    let overwrittenErr: unknown = null;
+    queue.add({
+      offset: 2,
+      term: 99,
+      resolve: (r) => {
+        overwrittenResult = r;
+      },
+      reject: (e) => {
+        overwrittenErr = e;
+      },
+    });
+    queue.resolveCommitted(2, log);
+    expect(overwrittenResult).toBeNull();
+    expect(overwrittenErr).toBeInstanceOf(NotLeaderError);
+
+    service.stop();
+  });
+
+  it('UT-M4-03-05 stop() rejects pending proposals with no leader hint, not the stopping node itself', async () => {
+    let acks = true;
+    const { consensus, service } = await createNode({
+      selfId: 1,
+      nodeIds: [1, 2, 3],
+      initialTerm: 1,
+      appendEntriesImpl: async (_to, args) => {
+        const last = args.entries.length > 0 ? args.entries[args.entries.length - 1].offset : args.prevOffset;
+        return { term: 2, reply: { success: acks, lastOffset: acks ? last : 0 } };
+      },
+    });
+    service.start();
+    await consensus.onElectionTimeout();
+    await settle();
+    expect(consensus.roleInfo()).toMatchObject({ role: 'GM', ready: true });
+
+    acks = false; // the entry cannot reach a quorum, so the proposal stays pending
+    const pending = service.propose({ type: 'NoOp', payload: {} });
+    const outcome = pending.catch((err: unknown) => err);
+    await settle();
+    service.stop();
+
+    const err = await outcome;
+    expect(err).toBeInstanceOf(NotLeaderError);
+    expect(err).toMatchObject({ leaderId: null, reason: 'NOT_LEADER' });
+  });
+
+  it('UT-M4-03-04 triggers immediate backtrack retry on conflict without waiting for heartbeat interval', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(10_000);
+
+    const calls: number[] = [];
+    const { consensus, service } = await createNode({
+      selfId: 1,
+      nodeIds: [1, 2, 3],
+      initialTerm: 2,
+      initialEntries: [makeEntry(1, 1), makeEntry(2, 1), makeEntry(3, 2), makeEntry(4, 2)],
+      appendEntriesImpl: async (to, args) => {
+        if (to === 2) calls.push(args.prevOffset);
+        if (args.prevOffset > 1) {
+          return { term: 3, reply: { success: false, lastOffset: 1, conflictTerm: 9, conflictOffset: 2 } };
+        }
+        const last = args.entries.length > 0 ? args.entries[args.entries.length - 1].offset : args.prevOffset;
+        return { term: 3, reply: { success: true, lastOffset: last } };
+      },
+    });
+
+    service.start();
+    await consensus.onElectionTimeout();
+    // Advance only 10ms (< heartbeatMs=300ms): immediate retry should complete backtrack and commit!
+    await jest.advanceTimersByTimeAsync(10);
+
+    expect(calls[0]).toBe(4);
+    expect(calls).toContain(1);
+    expect(service.commitOffset()).toBe(5);
+    expect(consensus.roleInfo().ready).toBe(true);
     service.stop();
   });
 });
