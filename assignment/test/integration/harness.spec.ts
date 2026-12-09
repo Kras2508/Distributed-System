@@ -1,5 +1,7 @@
-import { NotLeaderError } from '../../src/shared/ports/action-log.port';
+import { NotLeaderError, type LogEntry } from '../../src/shared/ports/action-log.port';
 import { ClusterHarness } from './cluster-harness';
+
+const noOp = (offset: number, term: number): LogEntry<'NoOp'> => ({ offset, term, type: 'NoOp', payload: {} });
 
 describe('ClusterHarness Early Integration Tests (QB-09a)', () => {
   let harness: ClusterHarness | null = null;
@@ -47,7 +49,7 @@ describe('ClusterHarness Early Integration Tests (QB-09a)', () => {
     const oldLeaderId = oldLeader.id;
     const oldTerm = oldLeader.consensus.currentTerm();
 
-    harness.kill(oldLeaderId);
+    await harness.kill(oldLeaderId);
     expect(harness.node(oldLeaderId).alive).toBe(false);
     expect(harness.leader()).toBeNull();
 
@@ -150,5 +152,38 @@ describe('ClusterHarness Early Integration Tests (QB-09a)', () => {
     await harness.stop();
     harness = null;
     expect(stopped).toEqual([1, 2, 3]);
+  });
+
+  it('CT-03-11 assertInvariants throws when two nodes are GM in the same term (Election Safety)', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(10_000);
+    harness = new ClusterHarness({ n: 3, seed: 7 });
+    await harness.start();
+    const gm = await harness.waitForLeader(5000);
+    await harness.advance(400); // one heartbeat: every node is in the GM's term
+    const term = gm.consensus.currentTerm();
+    const otherId = [1, 2, 3].find((id) => id !== gm.id)!;
+    expect(harness.node(otherId).consensus.currentTerm()).toBe(term);
+    harness.assertInvariants();
+
+    // Fault injection (test only): a broken node declares itself GM in the same term.
+    const rogue = harness.node(otherId).consensus as unknown as { currentRole: string; emitRoleChanged(): void };
+    rogue.currentRole = 'GM';
+    rogue.emitRoleChanged();
+
+    expect(() => harness!.assertInvariants()).toThrow(`Election Safety violated in term ${term}`);
+  });
+
+  it('CT-04-12 assertInvariants throws when two logs share an entry but differ before it (Log Matching)', async () => {
+    jest.useFakeTimers(); // no time passes: no election, logs are only what the test appends
+    harness = new ClusterHarness({ n: 3, seed: 7 });
+    await harness.start();
+
+    await harness.node(1).log.append([noOp(1, 1), noOp(2, 2)]);
+    await harness.node(2).log.append([noOp(1, 1), noOp(2, 3)]);
+    harness.assertInvariants(); // diverging uncommitted tails are allowed
+
+    await harness.node(3).log.append([noOp(1, 2), noOp(2, 2)]);
+    expect(() => harness!.assertInvariants()).toThrow('Log Matching violated between node 1 and node 3 at offset 1');
   });
 });

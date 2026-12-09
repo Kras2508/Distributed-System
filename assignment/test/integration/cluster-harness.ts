@@ -282,8 +282,11 @@ export class ClusterHarness {
     return best;
   }
 
-  /** Simulates a crash stop on `id` while preserving its in-memory disk files for {@link restart}. */
-  kill(id: NodeId): void {
+  /**
+   * Simulates a crash stop on `id` while preserving its in-memory disk files for {@link restart}.
+   * Resolves once the transport has stopped, so a following restart() never races its shutdown.
+   */
+  async kill(id: NodeId): Promise<void> {
     const entry = this.getInternalNode(id);
     if (!entry.alive) {
       return;
@@ -292,18 +295,18 @@ export class ClusterHarness {
     entry.stopHeartbeat();
     entry.consensus.stop();
     entry.rpcClient.close();
-    void entry.transport.stop();
     this.network.unregister(id);
     if (entry.app) {
       this.pendingAppStops.push(entry.stopApp().catch(() => undefined));
     }
+    await entry.transport.stop();
   }
 
   /** Rebuilds and restarts `id` from its persisted in-memory `FsOps` store in `BACKUP` role. */
   async restart(id: NodeId): Promise<void> {
     const existing = this.getInternalNode(id);
     if (existing.alive) {
-      this.kill(id);
+      await this.kill(id);
     }
 
     const nextRestart = (this.restartCounts.get(id) ?? 0) + 1;
@@ -423,7 +426,6 @@ export class ClusterHarness {
     const transport = new InMemoryTransport(id, this.network, faultInjector);
 
     let consensus!: ConsensusModule;
-    let alive = false;
     let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
     let appStopped = false;
 
@@ -592,7 +594,7 @@ export class ClusterHarness {
 
     const nodeRef: InternalNode = {
       id,
-      alive,
+      alive: false,
       consensus,
       log,
       meta,
