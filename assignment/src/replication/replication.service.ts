@@ -44,7 +44,7 @@ export class ReplicationService {
   private readonly scheduler: IntervalScheduler;
   private readonly nextOffset = new Map<NodeId, number>();
   private readonly matchOffset = new Map<NodeId, number>();
-  private readonly inFlightPeers = new Set<NodeId>();
+  private readonly inFlight = new Map<NodeId, number>();
   private readonly waiterQueue = new ProposalWaiterQueue();
   private readonly commitListeners: Array<(entry: LogEntry) => void> = [];
   private commitOffsetValue: number;
@@ -150,10 +150,10 @@ export class ReplicationService {
   lastApplied(): number { return this.lastAppliedValue; }
 
   /** Sends one `AppendEntries` round to all peers when acting as GM. */
-  async replicateNow(): Promise<void> {
+  async replicateNow(heartbeat = false): Promise<void> {
     await this.logMutex;
     if (!this.running || this.activeLeaderTerm === null) return;
-    await Promise.all(this.config.peers.map((peer) => this.replicateToPeer(peer.id)));
+    await Promise.all(this.config.peers.map((peer) => this.replicateToPeer(peer.id, heartbeat)));
   }
 
   /** Returns a snapshot of per-peer `nextOffset` and `matchOffset` tracked by the GM. */
@@ -190,11 +190,19 @@ export class ReplicationService {
     });
   }
 
-  private async replicateToPeer(peerId: NodeId): Promise<void> {
-    if (this.inFlightPeers.has(peerId)) return;
+  /**
+   * Sends one AppendEntries to `peerId`. Outside a heartbeat tick only one request per peer is in flight; a heartbeat
+   * tick always sends (up to rpcTimeout/heartbeat + 1 in flight), so one lost message no longer silences the peer for
+   * a whole rpcTimeoutMs (which would let its election timer fire). Late or repeated requests are safe: a backup only
+   * truncates on a term conflict, nextOffset/matchOffset only grow on success, and a failure is ignored once a later
+   * reply proved the backup holds prevOffset (matchOffset >= prevOffset).
+   */
+  private async replicateToPeer(peerId: NodeId, heartbeat = false): Promise<void> {
+    const inFlight = this.inFlight.get(peerId) ?? 0;
+    if (inFlight > 0 && (!heartbeat || inFlight > Math.ceil(this.config.rpcTimeoutMs / this.config.heartbeatMs))) return;
     const leaderTerm = this.activeLeaderTerm;
     if (leaderTerm === null || !this.isLeaderInTerm(leaderTerm)) return;
-    this.inFlightPeers.add(peerId);
+    this.inFlight.set(peerId, inFlight + 1);
     try {
       const next = this.nextOffset.get(peerId) ?? this.log.lastOffset() + 1;
       const prevOffset = Math.max(0, next - 1);
@@ -211,18 +219,18 @@ export class ReplicationService {
       if (res.reply.success) {
         const acked = Math.min(res.reply.lastOffset, prevOffset + entries.length);
         this.matchOffset.set(peerId, Math.max(this.matchOffset.get(peerId) ?? 0, acked));
-        this.nextOffset.set(peerId, acked + 1);
+        this.nextOffset.set(peerId, Math.max(this.nextOffset.get(peerId) ?? 0, acked + 1));
         await this.runLogOp(() => this.advanceCommit(leaderTerm));
-      } else {
+      } else if (prevOffset > (this.matchOffset.get(peerId) ?? 0)) {
         const nextAfter = computeBacktrackNextOffset(this.log, next, res.reply);
         this.nextOffset.set(peerId, nextAfter);
-        // Backtracked: resend at once (no timer) instead of waiting a heartbeat; runs after `finally` frees the peer.
-        if (nextAfter < next) void Promise.resolve().then(() => this.replicateToPeer(peerId));
+        // Backtracked: resend at once (no timer), like a heartbeat would even if other requests are still in flight.
+        if (nextAfter < next) void Promise.resolve().then(() => this.replicateToPeer(peerId, true));
       }
     } catch {
       // Transient transport/timeout failures are retried on the next heartbeat.
     } finally {
-      this.inFlightPeers.delete(peerId);
+      this.inFlight.set(peerId, (this.inFlight.get(peerId) ?? 1) - 1);
     }
   }
 
@@ -258,7 +266,7 @@ export class ReplicationService {
   private startHeartbeat(): void {
     this.clearHeartbeat();
     if (this.running && this.activeLeaderTerm !== null) {
-      this.heartbeatHandle = this.scheduler.setInterval(() => void this.replicateNow(), this.config.heartbeatMs);
+      this.heartbeatHandle = this.scheduler.setInterval(() => void this.replicateNow(true), this.config.heartbeatMs);
     }
   }
 

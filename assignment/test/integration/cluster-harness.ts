@@ -1,4 +1,6 @@
 import * as crypto from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { App } from '../../src/bootstrap/app';
 import type { Core } from '../../src/bootstrap/core';
 import { ClusterConfig, type RawClusterConfig } from '../../src/cluster/cluster-config';
@@ -6,6 +8,7 @@ import { ConsensusModule } from '../../src/cluster/consensus';
 import { ElectionTimer } from '../../src/cluster/election-timer';
 import { MetaStore, type FsOps as MetaFsOps } from '../../src/cluster/meta-store';
 import { QuorumTracker } from '../../src/cluster/quorum-tracker';
+import { canonicalJson } from '../../src/game/hash';
 import { ForwardHandler } from '../../src/replication/forward.handler';
 import { LogStore, type FsOps as LogFsOps } from '../../src/replication/log-store';
 import { RaftActionLog } from '../../src/replication/raft-action-log';
@@ -37,6 +40,8 @@ export interface ClusterHarnessOptions {
   seed?: number;
   /** Optional factory creating a game {@link App} per node ID. */
   makeApp?: (nodeId: NodeId) => App;
+  /** RPC timeout of every node (default: config/cluster.json); must exceed the round trip when testing with setDelay(). */
+  rpcTimeoutMs?: number;
   /** Run {@link ClusterHarness.assertInvariants} after every simulated step of `advance()` (docs/10: "after each tick"). */
   checkEveryStep?: boolean;
 }
@@ -70,9 +75,11 @@ interface InternalNode extends HarnessNode {
 
 const DEFAULT_NODE_COUNT = 5;
 const DEFAULT_SEED = 1;
-const HEARTBEAT_MS = 300;
-const ELECTION_TIMEOUT_MS: [number, number] = [1500, 3000];
-const RPC_TIMEOUT_MS = 500;
+/** Timing comes from the deployed config, so harness tests check the cluster that actually runs (docs/03 §3.5). */
+const DEPLOYED = JSON.parse(readFileSync(join(__dirname, '../../config/cluster.json'), 'utf8')) as RawClusterConfig;
+const HEARTBEAT_MS = DEPLOYED.heartbeatMs;
+const ELECTION_TIMEOUT_MS = DEPLOYED.electionTimeoutMs;
+const RPC_TIMEOUT_MS = DEPLOYED.rpcTimeoutMs;
 const ADVANCE_STEP_MS = 50;
 const MICROTASK_TICKS_PER_STEP = 6;
 
@@ -137,11 +144,11 @@ class MemoryLogicalClock implements LogicalClock {
   }
 }
 
-function makeClusterConfig(nodeIds: NodeId[], selfId: NodeId): ClusterConfig {
+function makeClusterConfig(nodeIds: NodeId[], selfId: NodeId, rpcTimeoutMs = RPC_TIMEOUT_MS): ClusterConfig {
   const raw: RawClusterConfig = {
     heartbeatMs: HEARTBEAT_MS,
     electionTimeoutMs: ELECTION_TIMEOUT_MS,
-    rpcTimeoutMs: RPC_TIMEOUT_MS,
+    rpcTimeoutMs,
     phaseDeadlineMs: { NIGHT: 30_000, DAY: 60_000 },
     nodes: nodeIds.map((id) => ({
       id,
@@ -171,6 +178,7 @@ export class ClusterHarness {
   private readonly leadersByTerm = new Map<number, Set<NodeId>>();
   private readonly pendingAppStops: Array<Promise<void>> = [];
   private readonly checkEveryStep: boolean;
+  private readonly rpcTimeoutMs: number;
   private started = false;
 
   constructor(opts: ClusterHarnessOptions = {}) {
@@ -181,6 +189,7 @@ export class ClusterHarness {
     this.seed = opts.seed ?? DEFAULT_SEED;
     this.makeApp = opts.makeApp;
     this.checkEveryStep = opts.checkEveryStep ?? false;
+    this.rpcTimeoutMs = opts.rpcTimeoutMs ?? RPC_TIMEOUT_MS;
     this.nodeIds = Array.from({ length: n }, (_, idx) => idx + 1);
     this.network = new InMemoryNetwork(this.seed);
 
@@ -450,7 +459,8 @@ export class ClusterHarness {
         }
       });
     }
-    const key = (e: LogEntry) => `${e.term}/${e.type}/${e.requestId ?? ''}`;
+    // Same term, type, requestId AND payload (key order ignored): same requestId with other content must not pass.
+    const key = (e: LogEntry) => `${e.term}/${e.type}/${e.requestId ?? ''}/${canonicalJson(e.payload)}`;
     for (let i = 0; i < nodes.length; i += 1) {
       for (let j = i + 1; j < nodes.length; j += 1) {
         const [a, b] = [nodes[i], nodes[j]];
@@ -497,7 +507,7 @@ export class ClusterHarness {
   }
 
   private buildNode(id: NodeId, restartGeneration = 0): InternalNode {
-    const config = makeClusterConfig(this.nodeIds, id);
+    const config = makeClusterConfig(this.nodeIds, id, this.rpcTimeoutMs);
     const disk = this.nodeDisks.get(id)!;
     const fsOps = createMemoryFsOps(disk);
     const dataDir = `/mem/n${id}`;

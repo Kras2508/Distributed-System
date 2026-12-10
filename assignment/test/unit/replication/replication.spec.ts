@@ -828,4 +828,80 @@ describe('Propose, Raft Figure 8 Commit, and Backtrack Retry (UT-M4-03)', () => 
     expect(consensus.roleInfo().ready).toBe(true);
     service.stop();
   });
+
+  it('UT-M4-03-06 heartbeat ticks keep sending while an AppendEntries is unanswered; late replies never move a peer backwards', async () => {
+    const pending: Array<{ args: AppendEntriesArgs; answer: (reply: AppendEntriesReply) => void }> = [];
+    const { consensus, service, manual } = await createNode({
+      selfId: 1,
+      nodeIds: [1, 2, 3],
+      initialTerm: 2,
+      initialEntries: [makeEntry(1, 1), makeEntry(2, 1)],
+      appendEntriesImpl: async (to, args) => {
+        if (to === 3) {
+          const last = args.entries.length > 0 ? args.entries[args.entries.length - 1].offset : args.prevOffset;
+          return { term: 3, reply: { success: true, lastOffset: last } };
+        }
+        // Node 2 answers only when the test says so (an unanswered request = a lost message until it times out).
+        return new Promise((resolve) => pending.push({ args, answer: (reply) => resolve({ term: 3, reply }) }));
+      },
+    });
+    const tick = async () => {
+      manual.callbacks[0].cb();
+      await settle();
+    };
+    const ok = (lastOffset: number): AppendEntriesReply => ({ success: true, lastOffset });
+    const conflict: AppendEntriesReply = { success: false, lastOffset: 0, conflictOffset: 1 };
+    const peer2 = () => service.peerProgress().get(2);
+
+    service.start();
+    await consensus.onElectionTimeout();
+    await settle();
+    expect(consensus.roleInfo().ready).toBe(true); // NoOp at offset 3 committed with node 3
+    expect(pending.map((p) => p.args.prevOffset)).toEqual([2]);
+
+    // Unanswered: a propose-driven round adds nothing, but every heartbeat tick sends again, up to
+    // rpcTimeout / heartbeat + 1 = 3 requests in flight.
+    await service.replicateNow();
+    await settle();
+    expect(pending).toHaveLength(1);
+    await tick();
+    await tick();
+    await tick();
+    expect(pending.map((p) => p.args.prevOffset)).toEqual([2, 2, 2]);
+
+    // Answers out of order: once node 2 acked offset 3, a late conflict for an older request is ignored.
+    pending[1].answer(ok(3));
+    await settle();
+    pending[0].answer(conflict);
+    pending[2].answer(ok(3));
+    await settle();
+    expect(peer2()).toEqual({ nextOffset: 4, matchOffset: 3 });
+
+    // A failure whose prevOffset node 2 is already known to hold (matchOffset >= prevOffset) is stale too.
+    await tick();
+    await tick();
+    expect(pending.slice(3).map((p) => p.args.prevOffset)).toEqual([3, 3]);
+    pending[4].answer(ok(3));
+    await settle();
+    pending[3].answer(conflict);
+    await settle();
+    expect(peer2()).toEqual({ nextOffset: 4, matchOffset: 3 });
+    expect(pending).toHaveLength(5); // no backtrack resend
+
+    // A late success for a shorter batch does not pull nextOffset back.
+    const sample = (seq: number): ProposedEntry<'CastVote'> => ({ type: 'CastVote', requestId: `req-hb-${seq}`, clientId: 'c1', clientSeq: seq, payload: { targetId: 'p2' } });
+    const first = service.propose(sample(1));
+    await settle();
+    const second = service.propose(sample(2)); // node 2 still busy: no new request until the next tick
+    await settle();
+    await tick();
+    expect(pending.slice(5).map((p) => p.args.entries.map((e) => e.offset))).toEqual([[4], [4, 5]]);
+    pending[6].answer(ok(5));
+    await settle();
+    pending[5].answer(ok(4));
+    await Promise.all([first, second]);
+    await settle();
+    expect(peer2()).toEqual({ nextOffset: 6, matchOffset: 5 });
+    service.stop();
+  });
 });
