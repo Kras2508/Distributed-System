@@ -25,6 +25,7 @@ ADR-16 & How \code{kill-after} kills ``before a majority'' & The admin layer can
 ADR-17 & Does \code{createApp} open ports? & Yes by default; tests and the cluster harness pass \code{\{listen: false\}} \\
 ADR-18 & Which messages are fenced by term & \code{RequestVote}, \code{AppendEntries} and the Stats messages; \code{Forward} and \code{WhoIsGM} are not, the GM checks its own role when proposing. A higher term in any message still raises the receiver's term \\
 ADR-19 & RPC timeout & 1500\,ms instead of 500\,ms: it must exceed the round trip at the largest tolerated delay (2 $\times$ 500\,ms), otherwise every reply times out and check-quorum causes spurious elections (Section~\ref{sec:results}) \\
+ADR-20 & Does the GM wait for an unanswered AppendEntries before sending the next one to that backup? & Only for writes. A heartbeat tick always sends, with at most $\lceil \text{rpcTimeout} / \text{heartbeat} \rceil + 1$ requests in flight per backup. Otherwise one lost message silences the backup for a whole RPC timeout (1500\,ms, the shortest election timeout) and it starts an election: 80 spurious elections at 1\% loss in the in-process cluster, 0 after the change (Section~\ref{sec:results}) \\
 \bottomrule
 \end{longtable}
 
