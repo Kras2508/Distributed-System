@@ -77,6 +77,6 @@ Tiêm lỗi làm ở tầng Transport của từng node (drop/delay/partition th
 | Heartbeat (AppendEntries rỗng) | 300 ms | GM gửi |
 | Election timeout | ngẫu nhiên 1 500–3 000 ms, chọn lại mỗi lần | Backup |
 | Check-quorum | 1 election timeout | GM tự hạ cấp nếu không nghe đa số |
-| RPC timeout | 500 ms | RequestVote, AppendEntries |
+| RPC timeout | 1 500 ms | RequestVote, AppendEntries. Phải lớn hơn round trip lúc trễ tối đa (NFR-AV-02: 500 ms mỗi chiều = 1 000 ms); với 500 ms reply luôn timeout, check-quorum làm GM tự hạ cấp (~28 lần bầu/phút) |
 | Forward retry | 200 ms × tối đa 25 lần (≈ 5 s) | Node cửa ngõ khi chưa có GM |
 | Deadline pha | Đêm 30 s, ngày 60 s | Cấu hình được; demo có thể đặt 10/20 s |

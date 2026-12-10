@@ -76,7 +76,7 @@ GM $\leftrightarrow$ Stats & \code{4100} & Same TCP RPC as between nodes (Could)
 Heartbeat (empty AppendEntries) & 300\,ms & Sent by the GM \\
 Election timeout & random 1500--3000\,ms & Re-drawn on every reset \\
 Check-quorum & one election timeout & GM steps down without a majority \\
-RPC timeout & 500\,ms & RequestVote, AppendEntries \\
+RPC timeout & 1500\,ms & RequestVote, AppendEntries; above the 1000\,ms round trip at 500\,ms delay each way (NFR-AV-02) \\
 Forward retry & 200\,ms, up to 25 times ($\approx$ 5\,s) & Entry node while no GM is known \\
 Phase deadline & night 30\,s, day 60\,s & Configurable; 15/25\,s in the demo \\
 \bottomrule
