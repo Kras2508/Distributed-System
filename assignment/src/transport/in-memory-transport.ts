@@ -44,8 +44,8 @@ export class InMemoryNetwork {
 
   /**
    * Registers a node's transport and optional per-node fault injector with this network. A stopped transport of
-   * the same id may be replaced (a restarted node); replacing a running one would silently split its traffic, so
-   * that throws.
+   * the same id may be replaced (a restarted node): from then on only the new one sends as that id. Replacing a
+   * running one would silently split its traffic, so that throws.
    */
   register(id: NodeId, transport: InMemoryTransport, faultInjector?: FaultInjectorPort): void {
     const existing = this.nodes.get(id)?.transport;
@@ -65,9 +65,11 @@ export class InMemoryNetwork {
    * injectors, wire-isolation cloning, and scheduled delivery delay. Every fault rule is decided here, at send
    * time: a partition, drop or delay changed while the message is in flight does not affect it.
    */
-  deliver(from: NodeId, to: NodeId, env: Envelope): void {
+  deliver(from: NodeId, to: NodeId, env: Envelope, source?: InMemoryTransport): void {
     const sender = this.nodes.get(from);
     const target = this.nodes.get(to);
+    // A transport that was replaced under `from` (restart) no longer speaks for that node, even if started again.
+    if (source !== undefined && sender?.transport !== source) return;
     if (!sender || !target || !sender.transport.isStarted() || !target.transport.isStarted()) {
       return;
     }
@@ -183,7 +185,7 @@ export class InMemoryTransport implements TransportPort {
     if (!this.started) {
       return;
     }
-    this.network.deliver(this.selfId, to, env);
+    this.network.deliver(this.selfId, to, env, this);
   }
 
   /** Appends a message listener invoked when envelopes arrive at this transport. */

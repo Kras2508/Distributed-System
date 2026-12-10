@@ -335,7 +335,7 @@ describe('UT-M1-03 InMemoryNetwork & InMemoryTransport', () => {
     network.stopAll();
   });
 
-  it('UT-M1-03 a second transport for a running node id is rejected, while a stopped one can be replaced (restart)', async () => {
+  it('UT-M1-03 a second transport for a running node id is rejected; a stopped one can be replaced (restart) and then no longer sends as that id', async () => {
     const network = new InMemoryNetwork(7);
     const t1 = new InMemoryTransport(1, network);
     const t2 = new InMemoryTransport(2, network);
@@ -351,6 +351,15 @@ describe('UT-M1-03 InMemoryNetwork & InMemoryTransport', () => {
     t1.send(2, makeEnvelope(1, 3));
     jest.advanceTimersByTime(10);
     expect(inbox.map((e) => e.requestId)).toEqual(['1-3']);
+
+    // The replaced t2, started again, no longer sends as node 2; only t2b does.
+    const inbox1: Envelope[] = [];
+    t1.onMessage((_from, env) => inbox1.push(env));
+    await t2.start();
+    t2.send(1, makeEnvelope(2, 4));
+    t2b.send(1, makeEnvelope(2, 5));
+    jest.advanceTimersByTime(10);
+    expect(inbox1.map((e) => e.requestId)).toEqual(['2-5']);
     network.stopAll();
   });
 });
