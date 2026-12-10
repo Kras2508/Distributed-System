@@ -104,7 +104,7 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 - **Không chờ QB-03/07:** nhận `ActionLogPort` + `ForwardPort` ([src/shared/ports/forward.port.ts](../src/shared/ports/forward.port.ts)) qua constructor,
   test với bản giả + fake timer. Cài `hooks.lookupProcessed` trong `src/bootstrap/app.ts` (kiểu ở `hooks.port.ts`).
 - **Làm:** nếu node là GM và `ready` → `actionLog.propose()`; nếu không → `forward.forward(leaderId, cmd)`; `NOT_LEADER`/`NOT_READY`/timeout → hỏi `WhoIsGM`, thử lại mỗi 200 ms tối đa 5 s (ADR-05). Có offset → `waitApplied(offset)` rồi mới ack client (read-your-writes). Cung cấp `lookupProcessed(requestId)` cho `ForwardHandler` của Qbao.
-- **Test bắt buộc:** UT-M8-02 `test/unit/gateway/command-forwarder.spec.ts`; CT-08 `test/integration/game-raft.spec.ts`
+- **Test bắt buộc:** UT-M8-02 `test/unit/gateway/command-forwarder.spec.ts`; CT-08 `test/integration/game-cluster.spec.ts` (chung file với CT-09/CT-10: cùng kịch bản và bản chạy tham chiếu)
   (dùng `ClusterHarness` của QB-09a, không sửa harness — thiếu gì thì nhắn Qbao).
 - Khi `onRoleChanged` cho thấy không có GM > 1 s → emit `ClusterStatus{waiting}` cho client của node này.
 - **Xong khi:** UT-M8-02 xanh và CT-08 xanh.
@@ -123,7 +123,7 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 - **File:** `src/gateway/token.service.ts`, `scripts/client-cli.ts`
 - **FR:** M8-02…04; NFR-SEC-01, CON-02
 - **Làm:** token `randomBytes(16).toString('hex')`, log chỉ giữ sha256 (ADR-06). Client giữ `pendingUnacked`; mất socket → node kế tiếp → `resume{playerId, token, lastOffset}` → gửi lại pending cùng requestId. Node trả bù sự kiện `offset > lastOffset` mà player được phép thấy.
-- **Test bắt buộc:** UT-M8-03 `test/unit/gateway/token.service.spec.ts` (có resume với token sai); CT-10 `test/integration/retry.spec.ts`.
+- **Test bắt buộc:** UT-M8-03 `test/unit/gateway/token.service.spec.ts` (có resume với token sai); CT-10 `test/integration/game-cluster.spec.ts`.
 
 **Chia nhỏ (mỗi dòng một PR, tick khi merge):**
 
@@ -145,7 +145,7 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
   - Gọi `snapshots.save()` (`SnapshotPort` trong hooks.port.ts) khi apply `PhaseStarted`. Không chờ QB-08: test bằng bản giả ghi vào mảng.
   - Hook test `killAfter(entryType)` để demo bước 4.
 - **Test bắt buộc:** UT-M6-01, UT-M6-02 `test/unit/game/phase-controller.spec.ts` (FakeActionLog + `jest.useFakeTimers()`);
-  CT-09 `test/integration/failover-phase.spec.ts` (kill GM sau PhaseClosed trước NightResolved, chạy 50 seed).
+  CT-09 `test/integration/game-cluster.spec.ts` (kill GM sau PhaseClosed trước NightResolved, chạy 50 seed).
 
 **Chia nhỏ (mỗi dòng một PR, tick khi merge):**
 

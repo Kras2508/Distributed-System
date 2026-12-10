@@ -242,9 +242,11 @@ describe('CT-08..10 game on the replicated log', () => {
     it(`CT-09 GM dies right after proposing PhaseClosed of night 1 (seed ${seed}) → one NightResolved, same result`, async () => {
       let armed = true;
       let killedGm = 0;
-      const box: { h?: ClusterHarness } = {};
+      const box: { h?: ClusterHarness; apps?: Map<number, WolfApp> } = {};
       const ctx = await cluster(seed, (id, type) => {
-        if (armed && type === 'PhaseClosed') {
+        // onProposed only carries the type: read phase/round from the proposing GM's applied state.
+        const st = box.apps?.get(id)?.node.state;
+        if (armed && type === 'PhaseClosed' && st?.phase === 'NIGHT' && st.round === 1) {
           armed = false;
           killedGm = id;
           // Night 1 is not resolved anywhere yet when the GM dies (it only just proposed PhaseClosed).
@@ -253,6 +255,7 @@ describe('CT-08..10 game on the replicated log', () => {
         }
       });
       box.h = ctx.h;
+      box.apps = ctx.apps;
       await playScript(ctx.env);
       await ctx.h.advance(2000);
       expect(armed).toBe(false);
@@ -272,25 +275,38 @@ describe('CT-08..10 game on the replicated log', () => {
     const { h, apps, settle, alive } = await cluster(3);
     const gm = await h.waitForLeader(10_000);
     const via = alive().find((id) => id !== gm.id)!;
-    const join = { name: 'An', requestId: 'an-1', clientSeq: 1 };
-    const first = await settle(apps.get(via)!.service!.join(join));
-    expect(first.ok).toBe(true);
-    const p = first as { playerId: string; token: string; offset: number };
-    const vote = { playerId: p.playerId, token: p.token, requestId: 'an-2', clientSeq: 2, targetId: p.playerId };
+    // Six players join through one node (a join's token only works on the node that issued it, ADR-06).
+    const players: { playerId: string; token: string }[] = [];
+    for (const name of NAMES) {
+      const ack = await settle(apps.get(via)!.service!.join({ name, requestId: `${name}-1`, clientSeq: 1 }));
+      if (!ack.ok) throw new Error(`join ${name}: ${ack.reason}`);
+      players.push(ack);
+    }
+    // The command under test is the host's `start`: accepted (its ack has an offset), and a second copy applied
+    // without dedup would be rejected as WRONG_PHASE, so the retry's ack tells dedup apart.
+    const start = { ...players[0], requestId: 'An-2', clientSeq: 2 };
+    const rid = start.requestId;
 
-    // First attempt goes through GM 1, which dies before the client sees the ack ("reply lost").
-    const lost = apps.get(via)!.service!.castVote(vote).catch(() => null);
-    await h.advance(50);
+    // First attempt goes through GM 1 and is committed by a majority; then GM 1 dies and the client never uses
+    // that ack ("reply lost"). Asserting the commit first is what makes the retry a real duplicate.
+    void apps.get(via)!.service!.start(start).catch(() => null);
+    const committedOn = () => alive().filter((id) => h.node(id).committed.some((e) => e.requestId === rid));
+    for (let t = 0; t < 10_000 && committedOn().length < 3; t += 50) await h.advance(50);
+    expect(committedOn().length).toBeGreaterThanOrEqual(3);
+    const firstOffset = gm.committed.find((e) => e.requestId === rid)!.offset;
     await failover(h, settle);
-    void lost;
-    // Retry with the SAME requestId through another node and the new GM.
+    expect(h.leader()!.id).not.toBe(gm.id);
+
+    // Retry with the SAME requestId through another node and the new GM → the old result, no new entry.
     const other = alive().find((id) => id !== via && id !== h.leader()?.id)!;
-    const retry = await settle(apps.get(other)!.service!.castVote(vote));
-    const again = await settle(apps.get(via)!.service!.castVote(vote));
-    expect(retry.offset).toBe(again.offset);
+    const retry = await settle(apps.get(other)!.service!.start(start));
+    const again = await settle(apps.get(via)!.service!.start(start));
+    expect(retry).toMatchObject({ ok: true, offset: firstOffset });
+    expect(again).toMatchObject({ ok: true, offset: firstOffset });
     await h.advance(1000);
     for (const id of alive()) {
-      expect(h.node(id).committed.filter((e) => e.requestId === 'an-2')).toHaveLength(1);
+      expect(h.node(id).committed.filter((e) => e.requestId === rid)).toHaveLength(1);
+      expect(h.node(id).committed.filter((e) => e.type === 'GameStarted')).toHaveLength(1);
     }
     expect(hashes(apps, alive()).size).toBe(1);
     h.assertInvariants();
