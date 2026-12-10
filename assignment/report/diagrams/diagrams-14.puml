@@ -1,0 +1,19 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+skinparam ranksep 90
+skinparam nodesep 150
+state Backup
+state Candidate : timeout, nobody won\n/ term + 1, vote again
+state GM {
+  state "Waiting for NoOp" as WaitNoOp
+  WaitNoOp : entry / propose NoOp\nand wait for it to commit
+  state "Serving" as Serving : propose / replicate, commit
+  [*] --> WaitNoOp
+  WaitNoOp -down-> Serving
+}
+[*] --> Backup : start\n(load meta, snapshot,\nreplay)
+Backup --> Candidate : election timeout\n(1.5–3 s)
+Candidate --> GM : ≥ 3/5 votes\nin the same term
+Candidate --> Backup : sees a valid GM\nof the same term,\nor a higher term
+GM --> Backup : sees a higher term,\nor check-quorum\nfails
+@enduml

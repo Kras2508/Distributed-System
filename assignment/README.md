@@ -17,7 +17,7 @@ không trùng, không mâu thuẫn**.
 | File | Nội dung | Diagram |
 |---|---|---|
 | [docs/01-overview.md](docs/01-overview.md) | Mục tiêu, phạm vi, giả định A1–A7, 9 vấn đề P1–P9 | — |
-| [docs/02-use-cases.md](docs/02-use-cases.md) | Actor, use case, đặc tả UC | Use case (Mermaid + PlantUML) |
+| [docs/02-use-cases.md](docs/02-use-cases.md) | Actor, use case, đặc tả UC | Use case (PlantUML) |
 | [docs/03-architecture.md](docs/03-architecture.md) | Kiến trúc C4, tầng trong node, triển khai | Context, Container, Component, Deployment |
 | [docs/04-class-diagram.md](docs/04-class-diagram.md) | Lớp và interface theo module | Class diagram (5 hình) |
 | [docs/05-data-model.md](docs/05-data-model.md) | Dữ liệu, file trên đĩa, schema entry | ERD |
@@ -35,9 +35,29 @@ không trùng, không mâu thuẫn**.
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Quy trình git, branch, PR, code style | — |
 | [REVIEW.md](REVIEW.md) | Checklist review PR (Claude dùng tự động) | — |
 | [tasks/claude-review.md](tasks/claude-review.md) | Cài và dùng Claude tự review PR | — |
+| [frontend/README.md](frontend/README.md) | Giao diện web để demo (người chơi + cụm + tiêm lỗi + log) | — |
 
-Mọi diagram trong `docs/` viết bằng Mermaid nên GitHub/VS Code hiển thị trực tiếp. Hình tiếng Anh của
-báo cáo nằm ở `report/diagrams.md`; build lại hình + PDF: `npm run diagrams`.
+Mọi diagram trong `docs/` viết bằng PlantUML (UML chuẩn, trắng đen, nét vẽ tay) ở `docs/diagrams/*.puml`;
+ảnh PNG nằm ở `docs/diagrams/png/` và được nhúng vào markdown. Sửa `.puml` xong thì chạy
+`scripts/render-uml.sh [file.puml…]` (dùng `plantuml` cài sẵn, nếu không có thì chạy qua podman/docker).
+Hình tiếng Anh của báo cáo nằm ở `report/diagrams/*.puml` (danh sách: `report/diagrams.md`); build lại hình + PDF: `npm run diagrams`.
+
+## Giao diện demo
+
+```bash
+npm run demo:sim                       # cụm 5 node mô phỏng (khi lõi Raft chưa xong); hoặc docker compose up
+cd frontend && npm install && npm run dev   # mở http://localhost:5173
+```
+
+Chi tiết và kịch bản demo: [frontend/README.md](frontend/README.md).
+
+Bot và đo số liệu (mỗi lần chạy cần khởi động lại cụm vì một cụm chỉ chơi một ván):
+
+```bash
+npm run bots -- 6 --start --retry 0.3 --seed 42   # 6 bot tự chơi trọn ván (bỏ --start nếu người thật làm chủ phòng)
+npm run measure -- perf | dup | ct09               # CH-04, CH-05, CT-09 + so stateHash sau mỗi pha → report/measurements.csv
+npm run stats [-- --reject]                        # Stats service (2PC, cổng 4100): ghi kết quả ván vào data/stats-data.json
+```
 
 ## Cấu trúc mã nguồn
 

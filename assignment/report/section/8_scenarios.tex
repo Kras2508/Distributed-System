@@ -17,7 +17,7 @@ The sequence diagrams below cover problems P1--P9. All assume a five-node cluste
 \ref{fig:diagrams-23} & Two candidates in the same term & P3, P4 \\
 \ref{fig:diagrams-24} & Client loses its entry node and resumes & P1, P7 \\
 \ref{fig:diagrams-25} & Node restart: snapshot, replay, catch-up & P5 \\
-\ref{fig:diagrams-26} & Recording the result with 2PC (Could) & Ch7 \\
+\ref{fig:diagrams-26} & Recording the result with 2PC (Could, implemented) & Ch7 \\
 \ref{fig:diagrams-27} & Activity: how the GM handles one write & P5, P7 \\
 \bottomrule
 \end{tabularx}
@@ -48,7 +48,7 @@ Entry 54 (\code{NightResolved}) never reached a majority, so the new GM does not
 The client whose Vote A was dropped never received an ACK, so it retries. No acknowledged action is lost (NFR-CON-01).
 
 \subsection{Two candidates in the same term}
-\fig[0.55]{diagrams-23}{Sequence: two candidates in the same term (the v1 counter-example)}
+\fig[0.55]{diagrams-23}{Sequence: two candidates split the vote in the same term; neither becomes GM}
 
 \subsection{Client resume}
 \fig[0.5]{diagrams-24}{Sequence: client loses its entry node and resumes}
@@ -56,7 +56,7 @@ The client whose Vote A was dropped never received an ACK, so it retries. No ack
 \subsection{Node restart}
 \fig[0.5]{diagrams-25}{Sequence: node restart with snapshot, replay and catch-up}
 
-\subsection{Two-phase commit with the Stats service (Could)}
+\subsection{Two-phase commit with the Stats service (Could, implemented)}
 \fig[0.45]{diagrams-26}{Sequence: recording the game result with 2PC}
 If Stats votes ABORT, or does not answer before a decision is logged, the decision is ABORT.
 

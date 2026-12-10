@@ -33,8 +33,8 @@ Bạn chỉ sửa file trong bảng "Ai sở hữu file nào" ở [README.md](RE
 
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
-| ☐ | `QB-01a` Codec: encode, Decoder.push (nhiều frame, frame cắt đôi), từ chối > 4 MB | 1.5 | UT-M1-01 |
-| ☐ | `QB-01b` TcpTransport: server, socket đi ra, nối lại backoff, gọi FaultInjector | 2.5 | UT-M1-04 |
+| ☑ | `QB-01a` Codec: encode, Decoder.push (nhiều frame, frame cắt đôi), từ chối > 4 MB | 1.5 | UT-M1-01 |
+| ☑ | `QB-01b` TcpTransport: server, socket đi ra, nối lại backoff, gọi FaultInjector | 2.5 | UT-M1-04 |
 
 ## QB-02 · InMemoryNetwork + FaultInjector — 3/12
 - **File:** `src/transport/in-memory-transport.ts`, `src/transport/fault-injector.ts` (lớp cài `FaultInjectorPort` trong [src/shared/ports/fault-injector.port.ts](../src/shared/ports/fault-injector.port.ts))
@@ -47,8 +47,8 @@ Bạn chỉ sửa file trong bảng "Ai sở hữu file nào" ở [README.md](RE
 
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
-| ☐ | `QB-02a` FaultInjector: dropRate, delay, reachable, paused, `shouldDeliver` | 1 | UT-M1-05 |
-| ☐ | `QB-02b` InMemoryNetwork + InMemoryTransport: seed, delay, partition, heal | 2 | UT-M1-03 |
+| ☑ | `QB-02a` FaultInjector: dropRate, delay, reachable, paused, `shouldDeliver` | 1 | UT-M1-05 |
+| ☑ | `QB-02b` InMemoryNetwork + InMemoryTransport: seed, delay, partition, heal | 2 | UT-M1-03 |
 
 ## QB-03 · RpcClient / RpcServer / stub — 4/12
 - **File:** `src/transport/rpc.ts`, `src/transport/stubs.ts`
@@ -66,9 +66,9 @@ Bạn chỉ sửa file trong bảng "Ai sở hữu file nào" ở [README.md](RE
 
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
-| ☐ | `QB-03a` RpcClient: sinh requestId, ghép reply, timeout, bỏ reply muộn | 2 | UT-M1-02 |
-| ☐ | `QB-03b` RpcServer: register handler, `onReceive` clock, quy tắc term, gửi reply | 1.5 | UT-M1-02 |
-| ☐ | `QB-03c` Stub có kiểu (Election, Replication, Forward cài `ForwardPort`) | 1 | UT-M1-02 |
+| ☑ | `QB-03a` RpcClient: sinh requestId, ghép reply, timeout, bỏ reply muộn | 2 | UT-M1-02 |
+| ☑ | `QB-03b` RpcServer: register handler, `onReceive` clock, quy tắc term, gửi reply | 1.5 | UT-M1-02 |
+| ☑ | `QB-03c` Stub có kiểu (Election, Replication, Forward cài `ForwardPort`) | 1 | UT-M1-02 |
 
 ## QB-04 · MetaStore + LogStore có fsync — 4/12
 - **File:** `src/cluster/meta-store.ts`, `src/replication/log-store.ts`
@@ -83,9 +83,9 @@ Bạn chỉ sửa file trong bảng "Ai sở hữu file nào" ở [README.md](RE
 
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
-| ☐ | `QB-04a` MetaStore: ghi tmp → fsync → rename → fsync thư mục, term không giảm | 1.5 | UT-M3-03 |
-| ☐ | `QB-04b` LogStore: nạp `log.jsonl`, bỏ dòng cuối dở dang, `append` + fsync | 2 | UT-M4-01 |
-| ☐ | `QB-04c` LogStore: `termAt`, `truncateFrom` (ghi tmp + rename) | 1 | UT-M4-01 |
+| ☑ | `QB-04a` MetaStore: ghi tmp → fsync → rename → fsync thư mục, term không giảm | 1.5 | UT-M3-03 |
+| ☑ | `QB-04b` LogStore: nạp `log.jsonl`, bỏ dòng cuối dở dang, `append` + fsync | 2 | UT-M4-01 |
+| ☑ | `QB-04c` LogStore: `termAt`, `truncateFrom` (ghi tmp + rename) | 1 | UT-M4-01 |
 
 ## QB-05 · Bầu GM theo term — 5/12 ⭐
 - **File:** `src/cluster/election-timer.ts`, `src/cluster/consensus.ts`
@@ -104,10 +104,10 @@ Bạn chỉ sửa file trong bảng "Ai sở hữu file nào" ở [README.md](RE
 
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
-| ☐ | `QB-05a` ElectionTimer: ngẫu nhiên 1 500–3 000 ms, clock tiêm được | 1 | UT-M3-04 |
-| ☐ | `QB-05b` `handleRequestVote`: 3 điều kiện, fsync trước khi trả lời | 2 | UT-M3-01, UT-M3-02 |
-| ☐ | `QB-05c` Ứng viên: `onElectionTimeout`, đếm phiếu cùng term, `becomeLeader` | 2 | CT-01 |
-| ☐ | `QB-05d` `stepDown`, check-quorum, `onRoleChanged` | 2 | UT-M3-04, CT-03, CT-05 |
+| ☑ | `QB-05a` ElectionTimer: ngẫu nhiên 1 500–3 000 ms, clock tiêm được | 1 | UT-M3-04 |
+| ☑ | `QB-05b` `handleRequestVote`: 3 điều kiện, fsync trước khi trả lời | 2 | UT-M3-01, UT-M3-02 |
+| ☑ | `QB-05c` Ứng viên: `onElectionTimeout`, đếm phiếu cùng term, `becomeLeader` | 2 | CT-01 |
+| ☑ | `QB-05d` `stepDown`, check-quorum, `onRoleChanged` | 2 | UT-M3-04, CT-03, CT-05 |
 
 ## QB-06 · AppendEntries, commit theo term, NoOp — 5/12 ⭐
 - **File:** `src/replication/replication.service.ts`
@@ -125,10 +125,10 @@ Bạn chỉ sửa file trong bảng "Ai sở hữu file nào" ở [README.md](RE
 
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
-| ☐ | `QB-06a` Khởi tạo GM: `nextOffset/matchOffset`, append NoOp, vòng gửi AppendEntries (gom ≤ 50) | 2 | CT-02 |
-| ☐ | `QB-06b` Backup `handleAppendEntries`: quy tắc 7 bước, cắt đuôi xung đột | 2 | UT-M4-02 |
-| ☐ | `QB-06c` GM xử lý từ chối: lùi `nextOffset` theo `conflictTerm/Offset` | 1 | UT-M4-02, CT-06 |
-| ☐ | `QB-06d` `advanceCommit` (chỉ term hiện tại), `applyCommitted` đúng một lần, `ready` | 2 | UT-M4-03, CT-04 |
+| ☑ | `QB-06a` Khởi tạo GM: `nextOffset/matchOffset`, append NoOp, vòng gửi AppendEntries (gom ≤ 50) | 2 | CT-02 |
+| ☑ | `QB-06b` Backup `handleAppendEntries`: quy tắc 7 bước, cắt đuôi xung đột | 2 | UT-M4-02 |
+| ☑ | `QB-06c` GM xử lý từ chối: lùi `nextOffset` theo `conflictTerm/Offset` | 1 | UT-M4-02, CT-06 |
+| ☑ | `QB-06d` `advanceCommit` (chỉ term hiện tại), `applyCommitted` đúng một lần, `ready` | 2 | UT-M4-03, CT-04 |
 
 ## QB-07 · RaftActionLog + Forward + WhoIsGM — 6/12 · ghép với Kras
 - **File:** `src/replication/raft-action-log.ts`, `src/replication/forward.handler.ts`
@@ -147,14 +147,14 @@ Bạn chỉ sửa file trong bảng "Ai sở hữu file nào" ở [README.md](RE
 
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
-| ☐ | `QB-07a` RaftActionLog: `propose`, `onCommitted`, `roleInfo`, NotLeaderError | 1.5 | UT-M4-05 |
-| ☐ | `QB-07b` ForwardHandler: requestId đang chờ → gắn promise; đã commit → `lookupProcessed` | 1.5 | UT-M4-05 |
-| ☐ | `QB-07c` WhoIsGM + `startCore` nối mọi phần (bootstrap/core.ts) | 2 | CT-08 (cùng Kras) |
+| ☑ | `QB-07a` RaftActionLog: `propose`, `onCommitted`, `roleInfo`, NotLeaderError | 1.5 | UT-M4-05 |
+| ☑ | `QB-07b` ForwardHandler: requestId đang chờ → gắn promise; đã commit → `lookupProcessed` | 1.5 | UT-M4-05 |
+| ☑ | `QB-07c` WhoIsGM + `startCore` nối mọi phần (bootstrap/core.ts) | 2 | CT-08 (cùng Kras) |
 
 ## QB-08 · Snapshot + khởi động lại — 7/12
 - **File:** `src/replication/snapshot-store.ts` (`implements SnapshotPort` trong hooks.port.ts), `src/bootstrap/core.ts`
 - **FR:** M4-05, M4-06; NFR-FT-02
-- **Làm:** Kras gọi `core.snapshots.save({lastIncludedOffset, lastIncludedTerm, state, stateHash})` khi apply `PhaseStarted` (cuối pha trước). Khởi động: nạp snapshot (kiểm hash) → replay log từ `lastIncludedOffset + 1` tới `meta.commitOffset` qua `onCommitted` → vào Backup. Không cắt log.
+- **Làm:** Kras gọi `core.snapshots.save({lastIncludedOffset, lastIncludedTerm, state, stateHash})` khi apply `PhaseStarted` (cuối pha trước). Khởi động: nạp snapshot (kiểm hash; file hỏng thì bỏ, ghi lý do) → core giao lại toàn bộ log đã commit từ offset 1 tới `meta.commitOffset` qua `onCommitted`, `GameNode` bỏ qua offset ≤ `lastIncludedOffset` → vào Backup. Không cắt log.
 - **Test bắt buộc:** UT-M4-04 `test/unit/replication/snapshot-store.spec.ts`; CT-11 `test/integration/restart.spec.ts`
   (kịch bản 7.9: node restart = tạo lại object từ cùng thư mục, hash phải bằng các node khác).
 
@@ -162,8 +162,8 @@ Bạn chỉ sửa file trong bảng "Ai sở hữu file nào" ở [README.md](RE
 
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
-| ☐ | `QB-08a` SnapshotStore: save/load, kiểm hash, bỏ file tmp sót | 1.5 | UT-M4-04 |
-| ☐ | `QB-08b` Khởi động lại: nạp snapshot, replay tới `commitOffset`, vào Backup | 1.5 | CT-11 |
+| ☑ | `QB-08a` SnapshotStore: save/load, kiểm hash, bỏ file tmp sót | 1.5 | UT-M4-04 |
+| ☑ | `QB-08b` Khởi động lại: nạp snapshot, replay tới `commitOffset`, vào Backup | 1.5 | CT-11 |
 
 ## QB-09a · API ClusterHarness — 5/12 tối (sớm, để Kras viết CT-08/09/10 song song)
 - **File:** `test/integration/cluster-harness.ts` (bạn sở hữu; Kras chỉ dùng, không sửa)
@@ -181,7 +181,7 @@ Bạn chỉ sửa file trong bảng "Ai sở hữu file nào" ở [README.md](RE
 
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
-| ☐ | `QB-09a` Khung `ClusterHarness` (start, waitForLeader, kill, advance) — PR riêng, merge sớm | 2 | harness.spec |
+| ☑ | `QB-09a` Khung `ClusterHarness` (start, waitForLeader, kill, advance) — PR riêng, merge sớm | 2 | harness.spec |
 
 ## QB-09b · Kiểm tra bất biến + test cụm — 7–8/12
 - **File:** `test/integration/*.spec.ts` của bạn (election, replication, partition, restart)
@@ -194,10 +194,10 @@ Bạn chỉ sửa file trong bảng "Ai sở hữu file nào" ở [README.md](RE
 
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
-| ☐ | `QB-09b-1` `assertInvariants()` 4 bất biến + test nó bắt được log sai | 2 | harness.spec |
-| ☐ | `QB-09b-2` Harness: restart, partition, heal, drop | 1.5 | harness.spec |
-| ☐ | `QB-09b-3` CT-01…03 nhiều seed | 1.5 | CT-01, 02, 03 |
-| ☐ | `QB-09b-4` CT-04…06 nhiều seed | 1.5 | CT-04, 05, 06 |
+| ☑ | `QB-09b-1` `assertInvariants()` 4 bất biến + test nó bắt được log sai | 2 | harness.spec |
+| ☑ | `QB-09b-2` Harness: restart, partition, heal, drop | 1.5 | harness.spec |
+| ☑ | `QB-09b-3` CT-01…03 nhiều seed | 1.5 | CT-01, 02, 03 |
+| ☑ | `QB-09b-4` CT-04…06 nhiều seed | 1.5 | CT-04, 05, 06 |
 
 ## QB-10 · Admin watch + gộp log Lamport — 9/12
 - **File:** `src/admin/status-table.ts`, `src/admin/log-merger.ts` (logic, có test), `scripts/admin/status.ts` (lệnh `status`, `watch`),
@@ -211,9 +211,9 @@ Bạn chỉ sửa file trong bảng "Ai sở hữu file nào" ở [README.md](RE
 
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
-| ☐ | `QB-10a` LogMerger (sắp `(lamport, nodeId)`, node chết → dòng `down`) | 1 | UT-M9-02 |
-| ☐ | `QB-10b` StatusTable (bảng, tô màu GM) | 1 | UT-M9-02 |
-| ☐ | `QB-10c` `scripts/admin/status.ts` (status, watch) + `scripts/merge-logs.ts` | 1 | — |
+| ☑ | `QB-10a` LogMerger (sắp `(lamport, nodeId)`, node chết → dòng `down`) | 1 | UT-M9-02 |
+| ☑ | `QB-10b` StatusTable (bảng, tô màu GM) | 1 | UT-M9-02 |
+| ☑ | `QB-10c` `scripts/admin/status.ts` (status, watch) + `scripts/merge-logs.ts` | 1 | — |
 
 ## QB-11 · Đo số liệu — 10/12
 - Không cần unit test (task đo). Script đo phải in seed và tham số để chạy lại được.
@@ -223,8 +223,8 @@ Bạn chỉ sửa file trong bảng "Ai sở hữu file nào" ở [README.md](RE
 
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
-| ☐ | `QB-11a` Script đo CH-01, CH-02 + CSV | 2 | — |
-| ☐ | `QB-11b` CH-03, CH-06, CH-07 + biểu đồ p50/p95 | 2 | — |
+| ☑ | `QB-11a` Script đo CH-01, CH-02 + CSV | 2 | — |
+| ☑ | `QB-11b` CH-03, CH-06, CH-07 + biểu đồ p50/p95 | 2 | — |
 
 ## QB-12 · Báo cáo + slide — 10–12/12
 - Không có code, không cần test.

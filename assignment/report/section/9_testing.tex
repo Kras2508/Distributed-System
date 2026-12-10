@@ -36,7 +36,7 @@ UT-M8-03 & Tokens, resume & Wrong token rejected; log holds only the hash; repla
 UT-M8-04 & Fake log & Same contract as the real log: gap-free offsets, ordered callbacks, NotLeader on a backup \\
 UT-M6-01 & Phase controller & All actions in $\rightarrow$ close (all); deadline $\rightarrow$ close (timeout); nothing proposed before ready \\
 UT-M6-02 & Phase recovery & Each of the three half-finished states resumes with the right next entry \\
-UT-M6-03 & 2PC (Could) & All YES $\rightarrow$ COMMIT; any NO or timeout $\rightarrow$ ABORT \\
+UT-M6-03 & 2PC (Could, implemented) & All YES $\rightarrow$ COMMIT; any NO or timeout $\rightarrow$ ABORT \\
 UT-M9-01 & Admin API & Each endpoint calls the matching fault-injector method; bad input $\rightarrow$ 400 \\
 UT-M9-02 & Log merge, status & Merged log ordered by (lamport, nodeId); a dead node shows as down \\
 \bottomrule
@@ -90,6 +90,79 @@ CH-07 & Restart a node after 50 entries & Catch-up time, hash & FT-02 \\
 \label{tab:chaos}
 \end{table}
 
+\subsection{Results}\label{sec:results}
+\paragraph{Automated tests.} On the submitted code, \code{npm run test:ci} runs \textbf{53 test suites with 414 tests}, all passing, followed by the per-file coverage gate; the same command runs in CI on every pull request. Every unit test of Table~\ref{tab:unit} and every cluster test CT-01 to CT-11 of Table~\ref{tab:cluster} is implemented. CT-01 to CT-06 run on the in-process cluster over \textbf{50 seeds each}, with the four invariants checked after every simulated step; a failure prints its seed, so the run can be replayed exactly. CT-09 also runs over 50 seeds. The in-process twins of CH-02 (CH-02-11 to CH-02-13) run the timing of \code{config/cluster.json}: 500\,ms of delay for 5 simulated minutes and 5\% message loss, with no spurious election, and the old 500\,ms RPC timeout, which does cause them. As a check that the cluster tests can fail, disabling \code{PhaseController.recover()} makes 38 of the 52 game-cluster cases fail, and disabling the GM-side \code{requestId} check makes CT-10 fail with two entries in the log.
+
+\paragraph{Measurements.} Chaos tests were run on 10~December~2026. The runs on Docker Compose (five nodes plus the Stats container, data wiped before each run) used \code{scripts/measure.ts} on an AMD Ryzen~7 7435HS (8 cores, 16 threads), 15\,GiB RAM, Fedora Linux~44, Node.js 22.23 and Docker 29.5; the raw values are in \code{report/measurements.csv}. The fault-tolerance runs (AV, FT, CON-03) used \code{scripts/measure-ft.ts}, which starts five \code{node} processes on one machine, crashes them with \code{SIGKILL} and restarts them on the same data directory, on an Intel Core i9-13900HX (24 cores, 32 threads), 16\,GiB RAM, Windows~11 and Node.js~26, with \code{rpcTimeoutMs} = 1500 and the heartbeat change of ADR-20; their rows are in the same file.
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.15\textwidth}>{\raggedright\arraybackslash}p{0.3\textwidth}>{\raggedright\arraybackslash}p{0.38\textwidth}l}
+\caption{Measured results against the non-functional requirements}\label{tab:results}\\
+\toprule
+\textbf{NFR (test)} & \textbf{Target} & \textbf{Measured} & \textbf{Result} \\
+\midrule
+PERF-01 (CH-04) & p95 command-to-ACK $\leq$ 200\,ms, 10 clients, no faults & 10 clients $\times$ 100 commands, seed 1: p50 88\,ms, \textbf{p95 114\,ms}, max 146\,ms; 105 commands/s; 900 accepted, 100 rejected by the game rules as expected & Pass \\
+CON-02 (CH-05) & No action takes effect twice & 30\% retries, GM killed at the start of day 1, seed 1: 15 duplicates sent, \textbf{0} duplicate requestIds in the log of every live node; the game ended & Pass \\
+CON-04 & Same stateHash at the same commitOffset & Hash compared on all live nodes after every phase of every Docker run: 23 checks, \textbf{0 mismatches}, 0 timeouts & Pass \\
+CON-05 (CT-09 on Docker) & No ``dead and saved'' state & GM killed right after proposing \code{PhaseClosed} of night 1, seeds 1 and 2: exactly \textbf{one} \code{NightResolved} per night, the game ended & Pass \\
+AV-01 (CH-01) & New GM acknowledges $\leq$ 5\,s after the old one dies & GM killed 10 times: kill to ACK p50 3.3\,s, \textbf{p95 3.8\,s}; new GM ready after 1.3--2.5\,s & Pass \\
+AV-02 (CH-02) & No spurious election with $\leq$ 500\,ms delay & 500\,ms one way on every node for 5 minutes, 5 processes: \textbf{0} term increases (152 with \code{rpcTimeoutMs} = 500). In-process: 0 over 5 seeds $\times$ 5 minutes, and 0 with 5\% message loss over 10 seeds $\times$ 2 minutes & Pass \\
+FT-01 (CH-06) & Game continues with 2 crashed nodes & A backup killed in round 2 and the GM in round 4: the game reached \code{GameEnded}, survivors' hashes equal & Pass \\
+FT-02 (CH-07) & Restarted node catches up, same hash & Restart after 50 entries: caught up in \textbf{2.2\,s}, hash equal at offset 51 & Pass \\
+CON-03 (CH-03) & Minority commits nothing; one GM per term & 2--3 split with the GM on the small side, and 3--2 with the GM on the large side: the minority's commitOffset never moved, one GM per term, equal hashes after heal & Pass \\
+2PC (UC15) & Result recorded atomically at Stats & On Docker the finished game was committed in \code{stats-data.json} with decision COMMIT & Pass \\
+\bottomrule
+\end{longtable}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  \draw[->] (0,0) -- (11.10,0) node[right,font=\scriptsize] {kill};
+  \draw[->] (0,0) -- (0,5.6) node[above,font=\scriptsize] {seconds};
+  \foreach \s in {1,2,3,4,5} { \draw (-0.08,\s) -- (0,\s) node[left,font=\scriptsize] {\s}; }
+  \fill[black!25] (0.20,0) rectangle (0.58,1.793);
+  \fill[black!65] (0.62,0) rectangle (1.00,3.262);
+  \node[below,font=\scriptsize] at (0.60,0) {1};
+  \fill[black!25] (1.30,0) rectangle (1.68,2.037);
+  \fill[black!65] (1.72,0) rectangle (2.10,3.565);
+  \node[below,font=\scriptsize] at (1.70,0) {2};
+  \fill[black!25] (2.40,0) rectangle (2.78,2.350);
+  \fill[black!65] (2.82,0) rectangle (3.20,3.534);
+  \node[below,font=\scriptsize] at (2.80,0) {3};
+  \fill[black!25] (3.50,0) rectangle (3.88,2.042);
+  \fill[black!65] (3.92,0) rectangle (4.30,3.542);
+  \node[below,font=\scriptsize] at (3.90,0) {4};
+  \fill[black!25] (4.60,0) rectangle (4.98,2.531);
+  \fill[black!65] (5.02,0) rectangle (5.40,3.758);
+  \node[below,font=\scriptsize] at (5.00,0) {5};
+  \fill[black!25] (5.70,0) rectangle (6.08,1.541);
+  \fill[black!65] (6.12,0) rectangle (6.50,1.808);
+  \node[below,font=\scriptsize] at (6.10,0) {6};
+  \fill[black!25] (6.80,0) rectangle (7.18,1.303);
+  \fill[black!65] (7.22,0) rectangle (7.60,1.899);
+  \node[below,font=\scriptsize] at (7.20,0) {7};
+  \fill[black!25] (7.90,0) rectangle (8.28,1.534);
+  \fill[black!65] (8.32,0) rectangle (8.70,3.335);
+  \node[below,font=\scriptsize] at (8.30,0) {8};
+  \fill[black!25] (9.00,0) rectangle (9.38,1.592);
+  \fill[black!65] (9.42,0) rectangle (9.80,1.749);
+  \node[below,font=\scriptsize] at (9.40,0) {9};
+  \fill[black!25] (10.10,0) rectangle (10.48,2.342);
+  \fill[black!65] (10.52,0) rectangle (10.90,3.449);
+  \node[below,font=\scriptsize] at (10.50,0) {10};
+  \draw[thick,dashed] (0,5) -- (11.10,5) node[right,font=\scriptsize] {AV-01 target 5\,s};
+  \draw[dotted,thick] (0,3.758) -- (11.10,3.758) node[right,font=\scriptsize] {p95 3.8\,s};
+  \draw[dotted] (0,3.335) -- (11.10,3.335) node[right,font=\scriptsize,yshift=-4pt] {p50 3.3\,s};
+  \fill[black!25] (0.3,-0.75) rectangle (0.6,-0.55); \node[right,font=\scriptsize] at (0.6,-0.65) {new GM ready};
+  \fill[black!65] (3.3,-0.75) rectangle (3.6,-0.55); \node[right,font=\scriptsize] at (3.6,-0.65) {client command acknowledged};
+\end{tikzpicture}
+\caption{CH-01: the GM killed 10 times on five processes; time from the kill until a new GM is ready and until a client command sent to a backup is acknowledged}
+\label{fig:ch01}
+\end{figure}
+
+\noindent Figure~\ref{fig:ch01} shows each CH-01 kill. A command is acknowledged 0.2--1.8\,s (1.1\,s on average) after the new GM is ready: the client's entry node had forwarded it to the dead GM and waits for that RPC to time out (1.5\,s), then retries after 200\,ms, asks \code{WhoIsGM} and forwards to the new GM.
+
+\paragraph{What the measurements changed.} The first AV-02 run failed. With 500\,ms of delay in each direction a round trip takes 1000\,ms, so with the original \code{rpcTimeoutMs} of 500\,ms every reply timed out, check-quorum made the GM step down, and the cluster held about 28 elections a minute. The RPC timeout must exceed the round trip at the worst delay the system promises to tolerate; it is now 1500\,ms (Table~\ref{tab:timing}, ADR-19). The longer timeout then exposed a second problem: the GM waited for an unanswered AppendEntries to time out before sending the next one to that backup, so one lost message left the backup without heartbeats for 1.5\,s and it started an election (80 spurious elections at 1\% loss, 721 at 30\%, over 10 seeds $\times$ 2 minutes in the in-process cluster). Heartbeats now go out on every tick (ADR-20), which brings this to 0 at 1--10\% loss and 8 at 30\%. The longer timeout costs some failover time: AV-01's p95 went from 3.2\,s to 3.8\,s, still within the 5\,s target.
+
 \subsection{Demonstration script}
 \begin{table}[H]
 \centering
@@ -111,3 +184,7 @@ CH-07 & Restart a node after 50 entries & Catch-up time, hash & FT-02 \\
 \caption{Demonstration script (about 12 minutes)}
 \label{tab:demo}
 \end{table}
+
+\subsection{Demonstration interface}\label{sec:demo-ui}
+Besides the CLI, a small web page (\code{frontend/}, React and Vite) drives the demonstration. It is not part of the system under test: each player panel is an ordinary Socket.IO client that speaks the same protocol as the CLI, including \code{resume} and resending pending commands with the same \code{requestId} when its entry node dies. The page shows, side by side, the five nodes (role, term, commit and applied offsets, state hash, read from \code{/status} once a second), one panel per player (role, phase countdown, actions, votes, private results), and the committed log merged from all nodes by offset or by Lamport time. Buttons call the admin endpoints to kill the GM, arm \code{kill-after}, partition the cluster, isolate the GM, heal, and restart a node, so every scenario of Table~\ref{tab:demo} can be shown from one screen.
+

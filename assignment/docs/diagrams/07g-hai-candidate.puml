@@ -1,0 +1,21 @@
+@startuml
+!include style.iuml
+autonumber
+participant "Node 3" as N3
+participant "Node 4" as N4
+participant "Node 1" as N1
+participant "Node 2" as N2
+note over N3, N4 : GM 5 chết, N3 và N4 hết timeout gần như cùng lúc
+N3 -> N3 : term 2, votedFor 3
+N4 -> N4 : term 2, votedFor 4
+N3 -> N1 : RequestVote {term 2}
+N4 -> N2 : RequestVote {term 2}
+N1 --> N3 : granted (votedFor = 3)
+N2 --> N4 : granted (votedFor = 4)
+N3 -> N4 : RequestVote {term 2}
+N4 --> N3 : từ chối (đã bầu 4 trong term 2)
+N4 -> N1 : RequestVote {term 2}
+N1 --> N4 : từ chối (đã bầu 3 trong term 2)
+note over N3, N2 : N3 có 2 phiếu, N4 có 2 phiếu → không ai đạt 3.\nKhông thể có 2 GM cùng term: hai đa số luôn giao nhau.
+note over N3 : timeout ngẫu nhiên hết trước\n→ term 3, bầu lại và thắng
+@enduml

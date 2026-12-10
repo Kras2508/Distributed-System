@@ -1,0 +1,24 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+left to right direction
+skinparam ranksep 80
+actor "Operator" as O
+actor "Phase timer" as T <<system>>
+rectangle "WolfNet system" {
+  usecase "UC11\nView cluster status" as UC11
+  usecase "UC12\nInject faults" as UC12
+  usecase "UC13\nRestart a node" as UC13
+  usecase "UC14\nMerge logs by Lamport" as UC14
+  usecase "UC10\nClose the phase (barrier)" as UC10
+  usecase "UC07\nEnd the game" as UC07
+  usecase "UC15\nRecord the result\n(2PC, Could)" as UC15
+}
+actor "Stats service" as ST <<system>>
+O --- UC11
+O --- UC12
+O --- UC13
+O --- UC14
+T --- UC10
+UC07 ..> UC15 : <<include>>
+UC15 --- ST
+@enduml

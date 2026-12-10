@@ -1,0 +1,44 @@
+@startuml
+!include style.iuml
+skinparam ranksep 55
+skinparam nodesep 140
+skinparam state {
+  RoundCorner 25
+}
+' Activity diagram vẽ bằng engine state (action = ô bo góc, <<choice>> = nút quyết định)
+' để giữ nét vẽ tay và đường gấp khúc vuông.
+state "Nhận Forward(cmd)" as A
+state d1 <<choice>>
+state d2 <<choice>>
+state d3 <<choice>>
+state d4 <<choice>>
+state "Trả NOT_LEADER + leaderId" as NL
+state "Trả offset + kết quả cũ" as C1
+state "Gắn vào promise đang chờ" as D1
+state "Append entry term hiện tại, fsync" as E
+state "AppendEntries tới 4 backup song song" as F
+F : gửi lại tới khi đủ đa số\nhoặc mất vai GM
+state "commitOffset = k, apply đến k" as I
+state "ForwardReply {offset k, ok, reason?}" as R
+state e1 <<end>>
+state e2 <<end>>
+state e3 <<end>>
+state e4 <<end>>
+[*] --> A
+A --> d1
+d1 -left-> NL : [không phải\nGM ready]
+d1 --> d2 : [GM ready]
+d2 -right-> C1 : [requestId đã commit]
+d2 --> d3 : [requestId mới]
+d3 -right-> D1 : [đang chờ commit]
+d3 --> E : [chưa thấy]
+E --> F
+F --> d4
+d4 --> I : [≥ 3 node có offset k]
+d4 -left-> NL : [mất vai GM]
+I --> R
+NL --> e1
+C1 --> e2
+D1 --> e3
+R --> e4
+@enduml

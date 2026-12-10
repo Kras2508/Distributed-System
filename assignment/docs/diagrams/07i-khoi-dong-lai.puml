@@ -1,0 +1,18 @@
+@startuml
+!include style.iuml
+autonumber
+participant "Node 1\n(vừa khởi động lại)" as N1
+database "Đĩa node 1" as D
+participant "GM\n(term 3)" as GM
+N1 -> D : đọc meta.json {term 2, votedFor 4, commitOffset 60}
+N1 -> D : đọc snapshot.json {lastIncludedOffset 55, stateHash}
+N1 -> N1 : state là chuỗi và sha256(state) == stateHash ?\n→ decodeState (sai thì từ chối khởi động)
+N1 -> D : đọc log.jsonl, giao 1..60;\nGameNode bỏ qua ≤ 55 (đã có trong snapshot),\napply 56..60 → lastApplied 60
+N1 -> N1 : role = Backup, bắt đầu election timer
+GM -> N1 : AppendEntries {term 3, prev (3,75), [76]}
+N1 --> GM : từ chối, conflictOffset 61 (log chỉ tới 60)
+GM -> N1 : AppendEntries {prev (2,60), [61..76], commit 75}
+N1 -> D : ghi 61..76, fsync
+N1 --> GM : AppendAck {76}
+N1 -> N1 : apply 61..75,\nstateHash tại 75 giống mọi node
+@enduml

@@ -1,0 +1,63 @@
+@startuml
+!include style.iuml
+skinparam ranksep 55
+skinparam nodesep 30
+package "src/admin" {
+  class AdminController <<NestJS Controller>> {
+    +GET status()
+    +GET log(from)
+    +POST kill()
+    +POST killAfter(entryType)
+    +POST pause(seconds)
+    +POST drop(pct)
+    +POST delay(ms)
+    +POST partition(reachable)
+    +POST heal()
+  }
+  interface AdminDeps <<interface>> {
+    +status(): NodeStatus
+    +faults: FaultInjectorPort
+    +log(from): LogEntry[]
+    +killAfter(type | null): void
+    +exit(code): void
+  }
+  class CommittedLog {
+    +record(entry): void
+    +from(offset): LogEntry[]
+  }
+  class KillAfterSwitch <<decorator>> {
+    +arm(type | null): void
+    +wrap(log: ActionLogPort): ActionLogPort
+  }
+}
+package "scripts" {
+  class ClientSession {
+    +joined: boolean
+    +accept(e): boolean
+    +command(line, resolveName)
+    +flush(t: Transport)
+    +resume(t: Transport)
+  }
+  class SavedSession {
+    +playerId?: string
+    +token?: string
+    +lastOffset: number
+    +clientSeq: number
+    +pending?: lệnh chưa ACK
+  }
+  class "client-cli" as CLI <<script>>
+  class "admin/faults" as FAULTS <<script, gọi HTTP admin>> {
+    +planFault(cmd, args): FaultPlan
+    +partition(groups, nodeIds)
+    +findGm(endpoints)
+  }
+}
+interface FaultInjectorPort <<interface>>
+interface ActionLogPort <<interface>>
+AdminController --> AdminDeps
+AdminDeps --> FaultInjectorPort
+KillAfterSwitch ..|> ActionLogPort
+CLI --> ClientSession
+ClientSession *-- SavedSession
+FAULTS ..> AdminController
+@enduml

@@ -1,0 +1,30 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+autonumber
+actor "Wolf" as W
+actor "Guard" as G
+actor "Seer" as S
+participant "Entry\nnode" as GW
+participant "Old GM\n(node 5)" as GM5
+participant "Node 4\n(new GM)" as N4
+par sent asynchronously
+  W ->> GW : nightAction kill(An)
+else
+  G ->> GW : nightAction protect(An)
+else
+  S ->> GW : nightAction inspect(Binh)
+end
+GW -> GM5 : Forward × 3
+note over GM5 : each action is one entry (50, 51, 52),\ncommitted through the quorum. Their order\ndoes not matter: night actions commute
+GM5 -> GM5 : PhaseController: all 3 living roles acted\n→ propose PhaseClosed{all} (53), commit
+GM5 -> GM5 : NightResolver(entries < 53)\n→ propose NightResolved (54)
+destroy GM5
+note over GM5 : crashes before entry 54\nreaches a majority
+note over N4 : wins the term-2 election (Fig. 20),\nappends NoOp (54, term 2) and commits it
+N4 -> N4 : role GM + ready → PhaseController.recover():\nPhaseClosed 53 exists, no committed NightResolved
+N4 -> N4 : NightResolver(entries < 53)\n→ same result: An survives
+N4 -> N4 : propose + commit NightResolved (term 2),\nthen PhaseStarted{DAY, 1}
+N4 ->> GW : new commitOffset
+GW ->> S : player:Seer → Binh is a villager
+GW ->> W : game → "Nobody died last night"
+@enduml

@@ -1,0 +1,40 @@
+@startuml
+!include style.iuml
+skinparam ranksep 55
+skinparam nodesep 35
+class "entry-handlers" as EH <<module, thuần>>
+class RoleAssigner <<thuần>> {
+  +assign(playerIds, seed): Map<string, RoleCard>
+}
+class NightResolver <<thuần>> {
+  +resolve(state): NightResolved payload
+}
+class VoteTallier <<thuần>> {
+  +tally(round, votes): VoteTallied payload
+}
+class WinChecker <<thuần>> {
+  +check(players): Team | null
+}
+class PhaseController {
+  +attach(): void
+  +onApplied(entry: LogEntry): void
+  +recover(): void
+  +stop(): void
+  -step(): void
+  .. chỉ propose ..
+  PhaseClosed, NightResolved, VoteTallied,
+  PhaseStarted, GameEnded
+}
+interface PhaseTimers <<interface>> {
+  +setTimeout(fn, ms)
+  +clearTimeout(handle)
+}
+interface ActionLogPort <<interface>>
+EH --> RoleAssigner
+PhaseController --> NightResolver
+PhaseController --> VoteTallier
+PhaseController --> WinChecker
+PhaseController --> ActionLogPort
+PhaseController --> PhaseTimers
+EH -[hidden]right- PhaseController
+@enduml

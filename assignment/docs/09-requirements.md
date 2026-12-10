@@ -13,7 +13,7 @@
 | FR-M1-01 | TCP giữa node, framing length-prefix 4 byte, tự nối lại | Must | P1 |
 | FR-M1-02 ✱ | Envelope có term (thay epoch), lamport, senderId, requestId | Must | P4, P7 |
 | FR-M1-03 | Stub/skeleton cho Election, Replication, Forward; RPC có timeout | Must | P2 |
-| FR-M1-04 | Heartbeat one-way (AppendEntries rỗng) mỗi 300 ms | Must | P2 |
+| FR-M1-04 | Heartbeat mỗi 300 ms: AppendEntries rỗng có reply (check-quorum và commit cần reply) | Must | P2 |
 | FR-M1-05 ✱ | Không có registry riêng; mọi node trả lời WhoIsGM; danh sách node từ cấu hình | Must | P1 |
 | FR-M1-06 ✱ | Mọi node publish sự kiện đã commit cho client của mình, kèm offset | Must | P1 |
 | FR-M1-07 | RPC Forward có retry; reply ghép theo requestId | Must | P7 |
@@ -36,7 +36,7 @@
 | FR-M3-02 | Mỗi node bỏ tối đa 1 phiếu mỗi term; term và votedFor được fsync trước khi trả lời | Must | P4 |
 | FR-M3-03 | Chỉ bỏ phiếu cho candidate có (lastLogTerm, lastLogOffset) ≥ của mình | Must | P5 |
 | FR-M3-04 | Candidate thành GM khi có ≥ ⌊N/2⌋ + 1 phiếu trong cùng term | Must | P3, P4 |
-| FR-M3-05 | Mọi node từ chối message có term nhỏ hơn và trả về term hiện tại; thấy term lớn hơn thì về Backup | Must | P4 |
+| FR-M3-05 | Chỉ `RequestVote`/`AppendEntries`/`StatsPrepare`/`StatsDecision` có term nhỏ hơn bị từ chối (reply mang term hiện tại ở `Envelope.term`; Stats* thì bỏ, không reply); `Forward`/`WhoIsGM` không bị từ chối theo term (ADR-18). Thấy term lớn hơn ở bất kỳ message nào (kể cả reply) thì lưu term mới và về Backup | Must | P4 |
 | FR-M3-06 | GM mới commit một entry NoOp của term mình trước khi phục vụ client | Must | P5 |
 | FR-M3-07 | GM không nghe được đa số trong một election timeout thì tự hạ cấp; phía thiểu số trả "đang chờ" | Must | P4 |
 
@@ -133,7 +133,7 @@
 | Problem | Kỹ thuật | FR | NFR | Chương |
 |---|---|---|---|---|
 | P1 SPOF | Replicated log, tự bầu GM, node cửa ngõ | M1-05, M1-06, M1-08, M4-02, M8-03 | FT-01, AV-01, TR-01 | Ch1, Ch9, Ch10 |
-| P2 Crash hay chậm | Heartbeat one-way, election timeout ngẫu nhiên | M1-04, M2-01–03, M3-01 | AV-02 | Ch2, Ch9 |
+| P2 Crash hay chậm | Heartbeat (AppendEntries rỗng, có reply), election timeout ngẫu nhiên | M1-04, M2-01–03, M3-01 | AV-02 | Ch2, Ch9 |
 | P3 Chọn GM | Bầu theo term, vote-once, quorum phiếu | M3-01–04 | AV-01 | Ch8, Ch9 |
 | P4 Split-brain | Term làm fencing, quorum commit, check-quorum, CP | M3-02, M3-05, M3-07, M4-02 | CON-03 | Ch9 |
 | P5 Mất trạng thái | Log matching, commit theo term, NoOp, snapshot + replay | M3-03, M3-06, M4-01–08 | FT-02, CON-01, CON-04 | Ch4, Ch9, Ch10 |

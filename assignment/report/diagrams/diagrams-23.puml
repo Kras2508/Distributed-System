@@ -1,0 +1,21 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+autonumber
+participant "Node 3" as N3
+participant "Node 4" as N4
+participant "Node 1" as N1
+participant "Node 2" as N2
+note over N3, N4 : GM 5 dies; N3 and N4 time out at almost the same moment
+N3 -> N3 : term 2, votedFor 3
+N4 -> N4 : term 2, votedFor 4
+N3 -> N1 : RequestVote {term 2}
+N4 -> N2 : RequestVote {term 2}
+N1 --> N3 : granted (votedFor = 3)
+N2 --> N4 : granted (votedFor = 4)
+N3 -> N4 : RequestVote {term 2}
+N4 --> N3 : reject (already voted for 4 in term 2)
+N4 -> N1 : RequestVote {term 2}
+N1 --> N4 : reject (already voted for 3 in term 2)
+note over N3, N2 : N3 has 2 votes, N4 has 2 votes → nobody reaches 3.\nTwo GMs in one term are impossible: any two majorities overlap.
+note over N3 : its random timeout expires first\n→ term 3, new election, wins
+@enduml

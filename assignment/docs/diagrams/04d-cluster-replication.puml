@@ -1,0 +1,75 @@
+@startuml
+!include style.iuml
+skinparam ranksep 55
+skinparam nodesep 35
+enum Role <<enumeration>> {
+  BACKUP
+  CANDIDATE
+  GM
+}
+class ClusterConfig {
+  +self: NodeInfo
+  +peers: NodeInfo[]
+  +quorum(): number
+  +getNode(id): NodeInfo
+}
+class NodeInfo {
+  +id: number
+  +host: string
+  +wsPort: number
+  +rpcPort: number
+  +adminPort: number
+}
+class MetaStore {
+  +currentTerm: number
+  +votedFor: number | null
+  +commitOffset: number
+  +load(): Promise<MetaState>
+  +save(next): Promise<MetaState>
+}
+class ElectionTimer {
+  +start(onTimeout): void
+  +reset(): void
+  +stop(): void
+}
+class ConsensusModule {
+  +role: Role
+  +leaderId: number | null
+  +onElectionTimeout(): void
+  +handleRequestVote(args)
+  +becomeLeader(): void
+  +checkQuorum(): void
+}
+class LogStore {
+  +append(entries): Promise<void>
+  +get(offset): LogEntry
+  +lastOffset(): number
+  +termAt(offset): number
+  +slice(from, to): LogEntry[]
+  +truncateFrom(offset): Promise<void>
+}
+class ReplicationService {
+  -nextOffset: Map<number, number>
+  -matchOffset: Map<number, number>
+  +commitOffset: number
+  +handleAppendEntries(args)
+  -advanceCommit(): void
+}
+class SnapshotStore {
+  +save(s: SnapshotData): Promise<void>
+  +load(): Promise<SnapshotData | null>
+}
+class RaftActionLog
+interface ActionLogPort <<interface>>
+ClusterConfig *-- NodeInfo
+ConsensusModule --> Role
+ConsensusModule --> MetaStore
+ConsensusModule --> ElectionTimer
+ConsensusModule --> ClusterConfig
+ConsensusModule --> LogStore
+ReplicationService --> LogStore
+ReplicationService --> ConsensusModule
+ReplicationService --> SnapshotStore
+RaftActionLog --> ReplicationService
+ActionLogPort <|.. RaftActionLog
+@enduml

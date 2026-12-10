@@ -1,0 +1,11 @@
+@startuml
+!include style.iuml
+skinparam ranksep 90
+actor "Người chơi\n(Client CLI)" as player
+actor "Người vận hành\n(Admin CLI)" as op
+component "WolfNet\n\nCụm 5 node giữ ván Ma Sói,\ntự bầu GM khi lỗi" as wolf <<system>>
+component "Stats service\n\nLưu kết quả ván (Could)" as stats <<system>>
+player --> wolf : WebSocket (Socket.IO)\nlệnh + sự kiện
+op --> wolf : HTTP admin\ntrạng thái, tiêm lỗi
+wolf --> stats : TCP RPC\n2PC PREPARE / COMMIT
+@enduml

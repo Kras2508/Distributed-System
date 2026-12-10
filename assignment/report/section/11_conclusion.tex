@@ -3,9 +3,11 @@ WolfNet v2 replaces the ad-hoc coordination of v1 with a replicated state machin
 
 The redesign also puts each textbook technique where it belongs. Bully, Lamport-ordered actions and ``2PC between replicas'' are replaced by term-based voting, log offsets and quorum commit. Lamport clocks are still used, for merging logs; 2PC is still used, between the game cluster and an independent Stats service with a replicated coordinator.
 
+\paragraph{Results.} The implementation passes all 414 automated tests, including the cluster tests over 50 seeds with Raft's invariants checked after every step, and meets every non-functional target we measured: a new GM answers within 3.8\,s at p95 after the old one is killed, a 500\,ms delay on every link causes no election, commands are acknowledged within 114\,ms at p95 without faults, retries never duplicate an action, and all nodes agree on the state hash after every phase (Section~\ref{sec:results}). Measuring also exposed one wrong parameter, the RPC timeout, which was shorter than a round trip under the delay we promised to tolerate, and, once it was raised, a GM that let one lost message silence a backup long enough to start an election (ADR-19, ADR-20).
+
 \paragraph{Limitations.} No log compaction or \code{InstallSnapshot}, so the log grows for the whole game; a fixed membership; no tolerance of Byzantine nodes, which would require $N \geq 3f+1$; and no availability on the minority side of a partition, which is the price of choosing CP.
 
-\paragraph{Future work.} Log compaction, joint-consensus membership changes, read leases for faster consistent reads, and a web client.
+\paragraph{Future work.} Log compaction, joint-consensus membership changes, read leases for faster consistent reads, vector clocks for the debugging tool, and a player-facing web client (the current page is a demonstration console).
 
 \begin{thebibliography}{9}
 \bibitem{raft} D.~Ongaro and J.~Ousterhout, ``In Search of an Understandable Consensus Algorithm,'' in \textit{Proc. USENIX ATC}, 2014.

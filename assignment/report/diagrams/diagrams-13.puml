@@ -1,0 +1,38 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+skinparam ranksep 60
+skinparam nodesep 110
+class CLUSTER_MEMBER <<config>> {
+  +nodeId: int {PK}
+  +host: string
+  +wsPort: int
+  +rpcPort: int
+  +adminPort: int
+  {field} +status: alive | suspected (memory)
+}
+class NODE_META <<meta.json>> {
+  +nodeId: int {PK, FK}
+  +currentTerm: int {never decreases}
+  +votedFor: int | null
+  +commitOffset: int
+}
+class LOG_ENTRY <<log.jsonl>> {
+  +offset: int {PK}
+  +term: int
+  +type: EntryType
+  +requestId: string | null {unique}
+  +clientId: string
+  +clientSeq: int
+  +payload: json
+  +lamport: int {observability only}
+}
+class SNAPSHOT <<snapshot.json>> {
+  +lastIncludedOffset: int
+  +lastIncludedTerm: int
+  +state: string {canonical JSON of GameState}
+  {field} +stateHash: string {sha256(state)}
+}
+CLUSTER_MEMBER "1" -left- "1" NODE_META : has
+CLUSTER_MEMBER "1" -down- "0..*" LOG_ENTRY : stores a copy
+CLUSTER_MEMBER "1" -right- "0..1" SNAPSHOT : stores
+@enduml

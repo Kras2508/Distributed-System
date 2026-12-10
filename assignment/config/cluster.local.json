@@ -1,8 +1,9 @@
 {
   "heartbeatMs": 300,
   "electionTimeoutMs": [1500, 3000],
-  "rpcTimeoutMs": 500,
+  "rpcTimeoutMs": 1500,
   "phaseDeadlineMs": { "NIGHT": 30000, "DAY": 60000 },
+  "stats": { "host": "127.0.0.1", "rpcPort": 4100 },
   "nodes": [
     { "id": 1, "host": "127.0.0.1", "wsPort": 3001, "rpcPort": 4001, "adminPort": 5001 },
     { "id": 2, "host": "127.0.0.1", "wsPort": 3002, "rpcPort": 4002, "adminPort": 5002 },

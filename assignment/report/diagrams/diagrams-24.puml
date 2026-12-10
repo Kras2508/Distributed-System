@@ -1,0 +1,20 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+autonumber
+actor Client as C
+participant "Node 2\n(old entry node)" as N2
+participant "Node 3" as N3
+participant "GM" as GM
+C -> N2 : castVote {requestId p1-20, seq 20}
+N2 ->x C : node 2 dies, socket closes
+C -> C : pending = {p1-20}, pick the next node
+C -> N3 : resume {playerId p1, token, lastOffset 61}
+N3 -> N3 : sha256(token) == players[p1].tokenHash ?
+N3 --> C : events at offsets 62..70\n(only topics game, player:p1, wolves if a wolf)
+C -> N3 : castVote {requestId p1-20, seq 20} (resent)
+N3 -> GM : Forward
+GM -> GM : if p1-20 is committed → return the old offset,\notherwise append
+GM --> N3 : ForwardReply {offset k}
+N3 --> C : ack ok → remove p1-20 from pending
+note over C, N3 : transient error ACK (TIMEOUT, NOT_LEADER, NOT_READY, NO_RESULT)\n→ the client keeps the command pending and resends it with the same requestId
+@enduml

@@ -1,0 +1,22 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+autonumber
+participant "Node 5\n(GM, term 1)" as GM5
+participant "Node 4" as N4
+participant "Node 3" as N3
+participant "Nodes 1, 2" as N12
+GM5 ->x N4 : heartbeat (node 5 crashes)
+note over N4 : random election timeout\nexpires first
+N4 -> N4 : term = 2, votedFor = 4, fsync meta.json
+N4 -> N3 : RequestVote {term 2, lastLog (1,42)}
+N4 -> N12 : RequestVote {term 2, lastLog (1,42)}
+N3 -> N3 : term 2 > 1, no vote yet, N4's log ≥ mine\n→ votedFor = 4, fsync
+N3 --> N4 : granted
+N12 --> N4 : granted
+note over N4 : 4/5 votes ≥ 3 → GM of term 2
+N4 -> N3 : AppendEntries {term 2, prev (1,42), [NoOp 43]}
+N4 -> N12 : AppendEntries {term 2, prev (1,42), [NoOp 43]}
+N3 --> N4 : AppendAck {43}
+N12 --> N4 : AppendAck {43}
+note over N4 : NoOp committed → ready, serves the\ncommands the entry nodes were holding
+@enduml

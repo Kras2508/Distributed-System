@@ -1,0 +1,41 @@
+@startuml
+!include ../../docs/diagrams/style.iuml
+skinparam ranksep 90
+skinparam nodesep 130
+class ROUND {
+  +round: int {PK}
+  +phase: string {PK}
+  +startedOffset: int
+  +closedOffset: int
+  +deadlineMs: int
+  +closeReason: all | timeout
+}
+class PLAYER {
+  +playerId: string {PK}
+}
+class NIGHT_ACTION {
+  +offset: int {PK}
+  +kind: kill | protect | inspect
+  +targetId: string {FK}
+}
+class VOTE {
+  +offset: int {PK}
+  +targetId: string {FK}
+}
+class NIGHT_RESULT {
+  +offset: int {PK}
+  +deaths: playerId[]
+  +seerResult: seerId, targetId, isWolf
+}
+class VOTE_TALLY {
+  +offset: int {PK}
+  +hanged: string | null
+  +counts: json
+}
+ROUND "1" -up- "0..1" VOTE_TALLY : ends the day
+ROUND "1" -left- "0..1" NIGHT_RESULT : ends the night
+ROUND "1" -right- "0..*" NIGHT_ACTION : receives
+ROUND "1" -down- "0..*" VOTE : receives
+NIGHT_ACTION "0..*" -down- "1" PLAYER : performs
+VOTE "0..*" -right- "1" PLAYER : casts
+@enduml

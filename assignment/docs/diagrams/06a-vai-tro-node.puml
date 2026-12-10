@@ -1,0 +1,19 @@
+@startuml
+!include style.iuml
+skinparam ranksep 90
+skinparam nodesep 150
+state Backup
+state Candidate : hết timeout, không ai thắng\n/ term + 1, bầu lại
+state GM {
+  state "Chờ NoOp" as WaitNoOp
+  WaitNoOp : entry / propose NoOp\nvà chờ NoOp commit
+  state "Phục vụ" as Serving : propose / replicate, commit
+  [*] --> WaitNoOp
+  WaitNoOp -down-> Serving
+}
+[*] --> Backup : khởi động\n(nạp meta, snapshot,\nreplay)
+Backup --> Candidate : hết election\ntimeout (1,5–3 s)
+Candidate --> GM : nhận ≥ 3/5 phiếu\ntrong cùng term
+Candidate --> Backup : thấy GM hợp lệ\ncùng term, hoặc\nterm lớn hơn
+GM --> Backup : thấy term lớn hơn,\nhoặc check-quorum\nthất bại
+@enduml

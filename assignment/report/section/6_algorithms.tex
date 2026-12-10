@@ -27,27 +27,29 @@ The Bully algorithm (Chapter~8) assumes a synchronous model in which a timeout m
 Each entry carries \code{(term, offset)}. The \textbf{log matching property} says that if two logs contain an entry with the same term at the same offset, the two logs are identical up to that offset. It holds by induction: a GM creates at most one entry per offset in its term, and a backup accepts new entries only if its entry at \code{prevOffset} has \code{prevTerm}. This lets a backup detect entries left behind by an old GM and remove them.
 
 \subsubsection{Counter-example that breaks v1}
-The old GM (term 1) writes offset 43 = Vote(A), sends it only to N4, and dies. The new GM (term 2) writes offset 43 = Vote(B) and commits it on \{1,2,3\}. When N4 later receives entry 44, comparing offsets alone makes N4 accept it while keeping Vote(A) at 43. N4's state now differs from the rest of the cluster, which violates NFR-CON-04. With log matching, N4 sees that its entry at 43 has term 1 instead of 2, truncates it, and copies the GM's entries (Figure~\ref{fig:diagrams-22}).
+The old GM (term 1) writes offset 43 = Vote(A), sends it only to N4, and dies. The new GM (term 2) commits its NoOp at offset 43 and then Vote(B) at offset 44 on \{1,2,3\}. When N4 later receives entry 44, comparing offsets alone makes N4 append Vote(B) while keeping Vote(A) at 43. N4's state now differs from the rest of the cluster, which violates NFR-CON-04. With log matching, N4 sees that its entry at 43 has term 1 instead of 2, truncates it, and copies the GM's entries (Figure~\ref{fig:diagrams-22}).
 
 \subsubsection{Write path}
 \begin{enumerate}
   \item The GM looks up the \code{requestId} table; a request already processed gets its old result. The GM may pre-check game rules to fail fast, but the \textbf{final decision is made in \code{apply}} (ADR-02).
-  \item The GM appends \code{\{term, offset, type, requestId, clientId, clientSeq, payload\}} to \code{log.jsonl} and fsyncs.
-  \item It sends \code{AppendEntries\{term, prevTerm, prevOffset, entries[], commitOffset\}} to every backup.
+  \item \sloppy The GM appends \code{\{term, offset, type, requestId, clientId, clientSeq, payload\}} to \code{log.jsonl} and fsyncs.
+  \item \sloppy It sends to every backup \code{AppendEntries\{term, prevTerm, prevOffset,} \code{entries[], commitOffset\}}.
   \item A backup rejects the call if it has no entry with \code{prevTerm} at \code{prevOffset}. If a new entry conflicts with an existing one (same offset, different term), it deletes that entry and everything after it. It then writes, fsyncs and replies \code{AppendAck\{lastOffset\}}.
   \item On rejection the GM decreases that backup's \code{nextOffset} and retries; the backup may return \code{conflictOffset} so the GM can skip back quickly.
   \item The entry at offset $k$ is \textbf{committed} when it is stored on a majority \textbf{and} carries the GM's current term. Committing $k$ commits every entry before $k$. The GM applies it and acknowledges the client.
   \item The next AppendEntries or heartbeat carries the new \code{commitOffset}; backups apply up to it and publish events to their own clients.
 \end{enumerate}
 
+\paragraph{Heartbeats do not wait for a lost message.} A write sends at most one AppendEntries per backup at a time, but every heartbeat tick (300\,ms) sends one even if earlier requests to that backup are still unanswered, up to $\lceil 1500/300 \rceil + 1 = 6$ in flight (ADR-20). Waiting instead would leave a backup without heartbeats for a whole RPC timeout after one lost message, which equals the shortest election timeout. Late or repeated requests are harmless: a backup truncates only on a term conflict, so a duplicate changes nothing; on the GM, \code{nextOffset} and \code{matchOffset} only grow on success, a failure for an offset the backup is already known to hold is ignored, and a failure never moves \code{nextOffset} above its current value.
+
 \paragraph{Why only entries of the current term are committed by counting.} An entry of an older term can be stored on a majority and still be overwritten later by another GM whose last log term is higher (Figure~8 of the Raft paper~\cite{raft}). Counting replicas is therefore safe only for entries of the GM's own term. Older entries become committed indirectly when an entry of the current term after them commits. This is exactly why a new GM first commits a \code{NoOp}: it commits all leftovers from previous terms, and from that moment the GM knows its log, including the \code{requestId} table and the phase state, is complete.
 
-\subsection{Checkpoint and recovery}
+\subsection{Checkpoint and recovery}\label{sec:recovery}
 The mechanism is Chapter~4's ``checkpointing plus message logging'': sparse snapshots, a continuous log, and recovery by loading a snapshot and replaying the log after it. All nodes share the same committed log, so snapshots taken independently on each node are still consistent with each other. There is no domino effect as in uncoordinated checkpointing.
 \begin{itemize}
   \item Snapshot at the end of each phase: \code{\{lastIncludedOffset, lastIncludedTerm, state, stateHash\}}, written to a temporary file and renamed.
-  \item Restart: load the snapshot and verify its hash, replay the local log up to the stored \code{commitOffset}, join as a backup; the GM fills in the rest through AppendEntries (Figure~\ref{fig:diagrams-25}).
-  \item The log is not compacted in the demo (a game has a few hundred entries), so \code{InstallSnapshot} is not needed. If time runs short, snapshots can be dropped altogether: replaying from offset 0 is still correct, only slower.
+  \item Restart: load the snapshot and verify it. A snapshot file that is not valid JSON, has the wrong shape, or whose \code{stateHash} is not the SHA-256 of its \code{state} is discarded with the reason logged, and the node rebuilds the state from offset 1 of its log. A snapshot that passes this check but decodes to a state with a different hash (a codec bug) stops the node instead of letting it run with a wrong state. The core then delivers the committed local log from offset 1, \code{GameNode} skips the offsets already contained in the snapshot, and the node joins as a backup; the GM fills in the rest through AppendEntries (Figure~\ref{fig:diagrams-25}).
+  \item The log is not compacted (a game has a few hundred entries), so \code{InstallSnapshot} is not needed. Snapshots only shorten recovery: replaying from offset 1 alone would give the same state.
 \end{itemize}
 
 \subsection{Atomic night result (M6)}
@@ -73,8 +75,10 @@ The night result is atomic because it is \textbf{one} \code{NightResolved} entry
 
 \paragraph{ACID view of the night (Chapter~6).} Atomicity comes from the single entry. Isolation comes from the GM being the only writer and processing entries one by one in offset order. Durability comes from the entry being on a majority of disks.
 
-\subsubsection{Where 2PC does belong (Could)}
+\subsubsection{Where 2PC does belong (Could, implemented)}
 To demonstrate 2PC correctly we place it between two truly independent parties, as in the ``sharding plus replication'' picture of Chapter~7: at game end, \code{GameEnded} is written to the game cluster \textbf{and} the result is written to a separate Stats service with its own storage, which may refuse (full, under maintenance). The cluster's GM is the coordinator. Its COMMIT/ABORT decision is written to the replicated log \textit{before} it is sent, so a coordinator crash does not block the participant: the next GM reads the decision from the log and resends it (Figure~\ref{fig:diagrams-26}). Replicating the coordinator is how Chapter~7's Paxos Commit removes the blocking of 2PC.
+
+\noindent This item is implemented. \code{TwoPhaseCoordinator} runs on the GM and is wired to the Stats client that \code{startCore} builds when \code{cluster.json} has a \code{stats} entry. The Stats service is a separate process (\code{npm run stats}, \code{scripts/stats-service.ts}) that keeps pending and committed results in \code{stats-data.json}; started with \code{--reject} it votes ABORT, which demonstrates the abort path. The Stats server fences PREPARE and decisions by the GM's term (ADR-18).
 
 \subsection{Ordering and logical clocks (M5)}
 The order that matters in the game is \textbf{the log offset assigned by the GM}. This is the total order broadcast of Chapter~9: one leader sends operations to all replicas in one order. Logical clocks are kept, but each has its own job.
@@ -94,10 +98,10 @@ The order that matters in the game is \textbf{the log offset assigned by the GM}
 \textbf{Clock} & \textbf{Where} & \textbf{Used for} & \textbf{Chapter} \\
 \midrule
 Log offset & Every entry & The effective order, apply, event dedup at clients & Ch9 \\
-Term & Every inter-node message & Fencing token: reject an old GM & Ch9 \\
+Term & \code{RequestVote}, \code{AppendEntries}, Stats messages (ADR-18) & Fencing token: reject an old GM & Ch9 \\
 clientSeq & Every client request & Drop an older action of the same client that arrives late after a failover & Ch4 \\
 Lamport & Inter-node messages + event log & Merge the logs of 5 nodes into one causally consistent timeline for debugging and the demo & Ch4 \\
-Vector clock & Inter-node messages (Could) & Debug tool: Past(e) of a failure and concurrent event pairs & Ch4 \\
+Vector clock & Not implemented (Could) & Planned debug tool: Past(e) of a failure and concurrent event pairs & Ch4 \\
 \bottomrule
 \end{tabularx}
 \caption{Clocks and their roles}

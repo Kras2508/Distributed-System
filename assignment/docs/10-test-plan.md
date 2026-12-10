@@ -33,7 +33,7 @@ tiêm lỗi qua HTTP admin). Mỗi test ghi ID để dẫn chứng trong báo c�
 | UT-M7-07 | apply + hash | Replay cùng log hai lần → cùng hash; property test 1 000 log ngẫu nhiên | KR |
 | UT-M8-01 | Publisher | Sự kiện `player:X` không tới Y; topic `game` không chứa vai người sống | KR |
 | UT-M8-02 | CommandForwarder | GM ready → propose; backup → forward; NOT_LEADER/timeout → WhoIsGM rồi thử lại cùng requestId, hết 5 s → lỗi; chỉ ack khi lastApplied ≥ offset | KR |
-| UT-M8-03 | TokenService + Resume | Token sai → từ chối; entry chỉ chứa sha256(token); trả bù đúng các sự kiện offset > lastOffset mà player được thấy | KR |
+| UT-M8-03 | TokenService + Resume | Token sai → từ chối; entry chỉ chứa sha256(token); trả bù đúng các sự kiện offset > lastOffset mà player được thấy. Gồm cả phần pending/gửi lại của client CLI (`test/unit/gateway/client-session.spec.ts`): ACK lỗi tạm thời giữ lệnh, resume gửi lại cùng requestId | KR |
 | UT-M8-04 | FakeActionLog | Offset tăng liên tục; onCommitted đúng thứ tự, mỗi offset một lần; chế độ backup ném NotLeaderError như bản thật (LSP) | KR |
 | UT-M6-01 | PhaseController | Đủ hành động → PhaseClosed{all}; hết deadline (fake timer) → PhaseClosed{timeout}; chưa ready → không propose gì | KR |
 | UT-M6-02 | PhaseController phục hồi | onBecameLeader với 3 trạng thái dở (pha mở / PhaseClosed thiếu kết quả / có kết quả thiếu PhaseStarted) → propose đúng bước tiếp | KR |
@@ -75,4 +75,4 @@ tiêm lỗi qua HTTP admin). Mỗi test ghi ID để dẫn chứng trong báo c�
 | CH-06 | Kill 2 node bất kỳ giữa ván | Ván kết thúc | FT-01 |
 | CH-07 | Restart node sau 50 entry | Thời gian bắt kịp, hash | FT-02 |
 
-Kết quả ghi vào `report/measurements.csv` (cột: `test_id, run, metric, value, unit, timestamp`).
+Kết quả ghi vào `report/measurements.csv` (cột: `time, test, seed, metric, value, pass`; `pass` để trống với số chỉ để tham khảo).

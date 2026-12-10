@@ -23,7 +23,9 @@ Stats service & Secondary (external, Could) & Stores game results; participant i
 \noindent The GM is \textbf{not} an actor. It is a role inside the system: whichever node is currently the leader of the log.
 
 \subsection{Use case diagrams}
+\fig[0.3]{diagrams-1b}{Actor generalisation: every role is a player}
 \fig[0.62]{diagrams-1}{Use cases of players}
+\fig[0.5]{diagrams-1c}{Use cases of the host and the night roles}
 \fig[0.42]{diagrams-2}{Use cases of the operator and the system}
 
 \subsection{Use case specifications}
@@ -35,14 +37,14 @@ Stats service & Secondary (external, Could) & Stores game results; participant i
 \midrule
 Precondition & The client is connected to any node (its \textit{entry node}); the game is in \code{Lobby}. \\
 Main flow & (1) Client sends \code{join\{name, requestId, clientSeq\}}. (2) The entry node creates \code{playerId} and a 128-bit \code{token}, and forwards \code{PlayerJoined\{playerId, name, tokenHash\}} to the GM. (3) The GM appends it and commits it by quorum. (4) The entry node waits until \code{lastApplied} $\geq$ offset and returns \code{\{playerId, token, offset\}}. (5) Every node publishes \code{PlayerJoined} on topic \code{game}. \\
-Alternatives & 3a. Room full or game started: \code{apply} returns \code{Rejected(ROOM\_FULL | GAME\_STARTED)}. 3b. Election in progress: the entry node holds the command and retries. \\
+Alternatives & 3a. Room full or game started: \code{apply} returns \code{Rejected(ROOM\_FULL | GAME\_STARTED)}. 3b. Election in progress: the entry node holds the command and retries. 3c. The same join is retried through \textit{another} node after an earlier attempt already won: the token of the second node is not in the log, so it answers \code{JOIN\_LOST} and the client joins again with a new requestId (ADR-15). \\
 Postcondition & A committed \code{PlayerJoined} entry exists; only the client holds the token, the log holds its hash. \\
 \midrule
 \multicolumn{2}{l}{\textbf{UC02 Start game} \quad Actor: Host \quad FR: M7-02, M7-03} \\
 \midrule
 Precondition & At least 5 players; phase \code{Lobby}. \\
-Main flow & (1) Host sends \code{start}. (2) The GM draws a \code{seed}, appends \code{GameStarted\{seed\}} and commits it. (3) Every node applies it and assigns roles deterministically from the seed. (4) The GM appends \code{PhaseStarted\{Night, 1, deadline\}}. \\
-Alternatives & Not the host, or too few players: \code{Rejected}. \\
+Main flow & (1) Host sends \code{start}. (2) The entry node checks the token, draws a \code{seed} and forwards \code{GameStarted\{seed, requestedBy\}}; the GM appends and commits it (ADR-08). (3) Every node applies it and assigns roles deterministically from the seed. (4) The GM appends \code{PhaseStarted\{Night, 1, deadline\}}. \\
+Alternatives & Not the host, or too few players: \code{Rejected(NOT\_HOST | NOT\_ENOUGH\_PLAYERS)}. \\
 Postcondition & All nodes hold the same role table; each client receives its own role on \code{player:<id>}, wolves receive their team on \code{wolves}. \\
 \midrule
 \multicolumn{2}{l}{\textbf{UC04 Night action (UC04a/b/c)} \quad Actors: Wolf, Guard, Seer \quad FR: M6-01, M5-02, M4-07} \\
@@ -98,7 +100,7 @@ Requirements are grouped by module. Priorities follow MoSCoW. The owner column r
 FR-M1-01 & TCP between nodes, 4-byte length-prefix framing, automatic reconnect & Must & P1 \\
 FR-M1-02 & Envelope carries term, Lamport time, senderId, requestId & Must & P4, P7 \\
 FR-M1-03 & Stubs/skeletons for Election, Replication and Forward; RPC with timeouts & Must & P2 \\
-FR-M1-04 & One-way heartbeat (empty AppendEntries) every 300\,ms & Must & P2 \\
+FR-M1-04 & Heartbeat every 300\,ms: an empty AppendEntries that is answered, as check-quorum and commit need the reply & Must & P2 \\
 FR-M1-05 & No separate registry; every node answers \code{WhoIsGM}; node list from configuration & Must & P1 \\
 FR-M1-06 & Every node publishes committed events to its own clients, with the offset & Must & P1 \\
 FR-M1-07 & Forward RPC with retries; replies matched by requestId & Must & P7 \\

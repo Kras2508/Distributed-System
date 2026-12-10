@@ -1,0 +1,23 @@
+@startuml
+!include style.iuml
+skinparam ranksep 50
+node "Máy demo (Linux, Docker)" as host {
+  artifact "Terminal: client CLI × N, admin CLI\nws: localhost:3001..3005\nadmin: localhost:5001..5005" as cli
+  node "docker network: wolfnet (bridge)" as net {
+    node "container node-1\nNODE_ID=1" as s1
+    node "container node-2\nNODE_ID=2" as s2
+    node "container node-3\nNODE_ID=3" as s3
+    node "container node-4\nNODE_ID=4" as s4
+    node "container node-5\nNODE_ID=5" as s5
+    node "container stats\n(Could)" as sst
+  }
+  database "volumes\n./data/node-1..5" as v
+}
+cli -down-> net
+net -down-> v
+s1 -right[hidden]- s2
+s2 -right[hidden]- s3
+s1 -down[hidden]- s4
+s4 -right[hidden]- s5
+s5 -right[hidden]- sst
+@enduml

@@ -38,6 +38,6 @@ M4 Submission & 12 Dec & Report, slides, backup video \\
 \label{tab:milestones}
 \end{table}
 
-\fig[0.55]{diagrams-28}{Gantt chart, 2--12 December 2026}
+\paragraph{Status at submission.} Every Must and Should requirement is implemented and every milestone was met. Of the Could items, 2PC with the Stats service is done; vector clocks (FR-M5-05) were cut, as planned. Nothing on the \textit{never cut} list below was cut. The demonstration web page of Section~\ref{sec:demo-ui} was added on top of the plan.
 
-\paragraph{Cut order if late.} (1) 2PC with Stats and vector clocks; (2) snapshots, since replay from offset 0 is still correct; (3) Docker, running five local processes instead; (4) resume on another node. \textbf{Never cut:} term-based voting with fsynced \code{votedFor}, log matching with truncation, commit by term with NoOp, requestId deduplication in the log, and the single \code{NightResolved} entry.
+\paragraph{Cut order if late.} (1) 2PC with Stats and vector clocks; (2) snapshots, since replaying the whole log from offset 1 is still correct; (3) Docker, running five local processes instead; (4) resume on another node. \textbf{Never cut:} term-based voting with fsynced \code{votedFor}, log matching with truncation, commit by term with NoOp, requestId deduplication in the log, and the single \code{NightResolved} entry.

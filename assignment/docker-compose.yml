@@ -65,5 +65,18 @@ services:
       - "3005:3005"
       - "5005:5005"
     networks: [wolfnet]
+  # Stats service (Could, KR-10): 2PC participant for game results, port 4100 on the wolfnet network.
+  stats:
+    build: .
+    container_name: stats
+    command: ["node", "dist/scripts/stats-service.js"]
+    environment:
+      CLUSTER_CONFIG: /app/config/cluster.json
+      STATS_DATA: /data/stats-data.json
+      STATS_LISTEN_HOST: 0.0.0.0
+    volumes:
+      - ./data/stats:/data
+    networks: [wolfnet]
+
 networks:
   wolfnet: {}

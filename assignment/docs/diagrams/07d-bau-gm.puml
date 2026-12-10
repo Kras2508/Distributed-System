@@ -1,0 +1,22 @@
+@startuml
+!include style.iuml
+autonumber
+participant "Node 5\n(GM, term 1)" as GM5
+participant "Node 4" as N4
+participant "Node 3" as N3
+participant "Node 1, 2" as N12
+GM5 ->x N4 : heartbeat (node 5 crash)
+note over N4 : hết election timeout\nngẫu nhiên (sớm nhất)
+N4 -> N4 : term = 2, votedFor = 4, fsync meta.json
+N4 -> N3 : RequestVote {term 2, lastLog (1,42)}
+N4 -> N12 : RequestVote {term 2, lastLog (1,42)}
+N3 -> N3 : term 2 > 1, chưa bầu, log N4 ≥ log mình\n→ votedFor = 4, fsync
+N3 --> N4 : granted
+N12 --> N4 : granted
+note over N4 : 4/5 phiếu ≥ 3 → GM term 2
+N4 -> N3 : AppendEntries {term 2, prev (1,42), [NoOp 43]}
+N4 -> N12 : AppendEntries {term 2, prev (1,42), [NoOp 43]}
+N3 --> N4 : AppendAck {43}
+N12 --> N4 : AppendAck {43}
+note over N4 : NoOp commit → ready, phục vụ\ncác lệnh node cửa ngõ đang giữ
+@enduml

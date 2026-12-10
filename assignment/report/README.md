@@ -1,9 +1,9 @@
 # Báo cáo thiết kế (LaTeX, tiếng Anh)
 
-- Bản PDF: [main.pdf](main.pdf) — 62 trang, mẫu HCMUT giống lab1.
-- Nguồn: [main.tex](main.tex) + [section/](section/). Hình: [diagrams.md](diagrams.md) (Mermaid, tiếng Anh) → `figures/diagrams-N.png`.
+- Bản PDF: [main.pdf](main.pdf) — 66 trang, mẫu HCMUT giống lab1.
+- Nguồn: [main.tex](main.tex) + [section/](section/). Hình: [diagrams/](diagrams/) (PlantUML, tiếng Anh; danh sách ở [diagrams.md](diagrams.md)) → `figures/diagrams-N.png`.
 - Build lại: `npm run diagrams` (render hình + `latexmk`), hoặc chỉ `cd report && latexmk -pdf main.tex`.
-- Thêm/sửa hình: sửa khối tương ứng trong `diagrams.md`, **giữ thứ tự** vì báo cáo gọi theo số.
+- Thêm/sửa hình: sửa `diagrams/diagrams-N.puml` rồi chạy `npm run diagrams`, **giữ tên file** vì báo cáo gọi theo tên.
 - Bản tiếng Việt cho nhóm vẫn ở `docs/`. Sửa thiết kế thì sửa cả hai nơi.
 
 ## Chương và người phụ trách cập nhật

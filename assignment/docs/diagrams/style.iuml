@@ -1,0 +1,135 @@
+' Style chung cho mọi diagram của docs và report: UML chuẩn, nét thẳng, trắng đen,
+' đường nối là các đoạn thẳng (linetype polyline: Graphviz chừa chỗ cho nhãn, ortho thì không).
+skinparam monochrome false
+skinparam defaultFontColor black
+skinparam BorderColor black
+skinparam BackgroundColor white
+skinparam shadowing false
+skinparam backgroundColor white
+skinparam linetype polyline
+skinparam defaultFontName "DejaVu Sans"
+skinparam defaultFontSize 13
+skinparam padding 4
+skinparam nodesep 50
+skinparam ranksep 60
+skinparam ArrowColor black
+skinparam ArrowThickness 1.3
+skinparam rectangleRoundCorner 0
+skinparam componentRoundCorner 0
+skinparam classAttributeIconSize 0
+skinparam stereotypeCBackgroundColor white
+skinparam usecase {
+  BackgroundColor white
+  BorderColor black
+}
+skinparam actor {
+  BackgroundColor white
+  BorderColor black
+}
+skinparam rectangle {
+  BackgroundColor white
+  BorderColor black
+}
+skinparam package {
+  BackgroundColor white
+  BorderColor black
+}
+skinparam component {
+  BackgroundColor white
+  BorderColor black
+}
+skinparam node {
+  BackgroundColor white
+  BorderColor black
+}
+skinparam database {
+  BackgroundColor white
+  BorderColor black
+}
+skinparam class {
+  BackgroundColor white
+  BorderColor black
+  HeaderBackgroundColor white
+}
+skinparam state {
+  BackgroundColor white
+  BorderColor black
+  StartColor black
+  EndColor black
+  RoundCorner 22
+}
+hide empty description
+skinparam sequence {
+  ParticipantBackgroundColor white
+  ParticipantBorderColor black
+  LifeLineBorderColor black
+  LifeLineBackgroundColor white
+  GroupBackgroundColor white
+  BoxBackgroundColor white
+}
+skinparam note {
+  BackgroundColor white
+  BorderColor black
+}
+skinparam activity {
+  BackgroundColor white
+  BorderColor black
+  DiamondBackgroundColor white
+  StartColor black
+  EndColor black
+}
+skinparam entity {
+  BackgroundColor white
+  BorderColor black
+}
+hide circle
+skinparam artifact {
+  BackgroundColor white
+  BorderColor black
+}
+skinparam frame {
+  BackgroundColor white
+  BorderColor black
+}
+skinparam folder {
+  BackgroundColor white
+  BorderColor black
+}
+skinparam interface {
+  BackgroundColor white
+  BorderColor black
+}
+skinparam queue {
+  BackgroundColor white
+  BorderColor black
+}
+skinparam card {
+  BackgroundColor white
+  BorderColor black
+}
+skinparam dpi 130
+skinparam usecaseBorderThickness 1.3
+skinparam componentBorderThickness 1.3
+skinparam nodeBorderThickness 1.3
+skinparam artifactBorderThickness 1.3
+skinparam classBorderThickness 1.3
+skinparam stateBorderThickness 1.3
+skinparam participantBorderThickness 1.3
+skinparam noteBorderThickness 1.2
+skinparam activityArrowColor black
+skinparam databaseBorderThickness 1.3
+skinparam usecaseBorderThickness 1.3
+<style>
+activityDiagram {
+  arrow {
+    LineColor black
+    LineThickness 1.4
+  }
+  activity {
+    LineThickness 1.3
+  }
+  diamond {
+    LineThickness 1.3
+  }
+}
+</style>
