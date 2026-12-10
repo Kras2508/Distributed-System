@@ -242,6 +242,7 @@ describe('CT-08..10 game on the replicated log', () => {
     it(`CT-09 GM dies right after proposing PhaseClosed of night 1 (seed ${seed}) → one NightResolved, same result`, async () => {
       let armed = true;
       let killedGm = 0;
+      let resolvedBeforeKill: boolean | null = null; // recorded in the callback, asserted in the test body
       const box: { h?: ClusterHarness; apps?: Map<number, WolfApp> } = {};
       const ctx = await cluster(seed, (id, type) => {
         // onProposed only carries the type: read phase/round from the proposing GM's applied state.
@@ -249,8 +250,8 @@ describe('CT-08..10 game on the replicated log', () => {
         if (armed && type === 'PhaseClosed' && st?.phase === 'NIGHT' && st.round === 1) {
           armed = false;
           killedGm = id;
-          // Night 1 is not resolved anywhere yet when the GM dies (it only just proposed PhaseClosed).
-          expect(box.h!.node(id).committed.some((e) => e.type === 'NightResolved')).toBe(false);
+          // No expect here: onProposed runs inside propose(), where a throw may be swallowed.
+          resolvedBeforeKill = box.h!.node(id).committed.some((e) => e.type === 'NightResolved');
           void box.h!.kill(id); // before the entry can reach a majority, as admin kill-after does
         }
       });
@@ -259,6 +260,8 @@ describe('CT-08..10 game on the replicated log', () => {
       await playScript(ctx.env);
       await ctx.h.advance(2000);
       expect(armed).toBe(false);
+      // Night 1 was not resolved anywhere yet when the GM died (it had only just proposed PhaseClosed).
+      expect(resolvedBeforeKill).toBe(false);
       expect(ctx.h.leader()!.id).not.toBe(killedGm);
       for (const id of ctx.alive()) {
         const nr = ctx.h.node(id).committed.filter((e) => e.type === 'NightResolved' && (e.payload as { round: number }).round === 1);
