@@ -43,14 +43,14 @@ export class InMemoryNetwork {
   }
 
   /**
-   * Registers a node's transport and optional per-node fault injector with this network. A stopped transport of
-   * the same id may be replaced (a restarted node): from then on only the new one sends as that id. Replacing a
-   * running one would silently split its traffic, so that throws.
+   * Registers a node's transport and optional per-node fault injector with this network. A transport of the same id
+   * that was started and then stopped may be replaced (a restarted node): from then on only the new one sends as that
+   * id. Replacing one that is running, or was never started (two transports built for one id), throws.
    */
   register(id: NodeId, transport: InMemoryTransport, faultInjector?: FaultInjectorPort): void {
     const existing = this.nodes.get(id)?.transport;
-    if (existing && existing !== transport && existing.isStarted()) {
-      throw new Error(`InMemoryNetwork: node ${id} is already registered with a running transport`);
+    if (existing && existing !== transport && !existing.isRetired()) {
+      throw new Error(`InMemoryNetwork: node ${id} is already registered with a transport that has not been stopped`);
     }
     this.nodes.set(id, { transport, faultInjector });
   }
@@ -156,6 +156,7 @@ export class InMemoryNetwork {
 export class InMemoryTransport implements TransportPort {
   private readonly handlers: Array<(from: NodeId, env: Envelope) => void> = [];
   private started = false;
+  private stoppedOnce = false;
   private epoch = 0;
 
   constructor(
@@ -177,6 +178,7 @@ export class InMemoryTransport implements TransportPort {
    */
   async stop(): Promise<void> {
     this.started = false;
+    this.stoppedOnce = true;
     this.epoch += 1;
   }
 
@@ -209,6 +211,11 @@ export class InMemoryTransport implements TransportPort {
   }
 
   /** Returns whether this transport is currently started. */
+  /** True once stopped and not started again: the network may then register a replacement under this id. */
+  isRetired(): boolean {
+    return this.stoppedOnce && !this.started;
+  }
+
   isStarted(): boolean {
     return this.started;
   }

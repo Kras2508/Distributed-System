@@ -59,4 +59,21 @@ describe('CH-02 in-process: no extra election under delay or a few lost messages
       expect({ seed, ...run.after }).toEqual({ seed, ...run.before });
     }
   });
+
+  it('CH-02-13 the same delay with the old rpcTimeoutMs of 500 (below the 1 000 ms round trip) makes the GM step down: why the config uses 1500', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(10_000);
+    const h = new ClusterHarness({ n: 5, seed: 1, rpcTimeoutMs: 500 });
+    try {
+      await h.start();
+      const term = (await h.waitForLeader(5000)).consensus.currentTerm();
+      h.setDelay(500);
+      await h.advance(30_000);
+      expect(Math.max(...IDS.map((id) => h.node(id).consensus.currentTerm()))).toBeGreaterThan(term + 3);
+      h.assertInvariants();
+    } finally {
+      await h.stop();
+      jest.useRealTimers();
+    }
+  });
 });

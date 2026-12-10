@@ -335,13 +335,15 @@ describe('UT-M1-03 InMemoryNetwork & InMemoryTransport', () => {
     network.stopAll();
   });
 
-  it('UT-M1-03 a second transport for a running node id is rejected; a stopped one can be replaced (restart) and then no longer sends as that id', async () => {
+  it('UT-M1-03 a second transport for a node id is rejected unless the first was started and stopped; a stopped one can be replaced (restart) and then no longer sends as that id', async () => {
     const network = new InMemoryNetwork(7);
     const t1 = new InMemoryTransport(1, network);
     const t2 = new InMemoryTransport(2, network);
+    // Two transports built for one id before either started: a config mistake, not a restart.
+    expect(() => new InMemoryTransport(1, network)).toThrow('node 1 is already registered with a transport that has not been stopped');
     await t1.start();
     await t2.start();
-    expect(() => new InMemoryTransport(2, network)).toThrow('node 2 is already registered with a running transport');
+    expect(() => new InMemoryTransport(2, network)).toThrow('node 2 is already registered with a transport that has not been stopped');
 
     await t2.stop();
     const t2b = new InMemoryTransport(2, network);
