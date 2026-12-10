@@ -32,11 +32,10 @@ class VOTE_TALLY {
   +hanged: string | null
   +counts: json
 }
+ROUND "1" -up- "0..1" VOTE_TALLY : ends the day
+ROUND "1" -left- "0..1" NIGHT_RESULT : ends the night
 ROUND "1" -right- "0..*" NIGHT_ACTION : receives
-NIGHT_ACTION "0..*" -right- "1" PLAYER : performs
-ROUND "1" -right- "0..*" VOTE : receives
+ROUND "1" -down- "0..*" VOTE : receives
+NIGHT_ACTION "0..*" -down- "1" PLAYER : performs
 VOTE "0..*" -right- "1" PLAYER : casts
-NIGHT_ACTION -[hidden]down- VOTE
-ROUND "1" -down- "0..1" NIGHT_RESULT : ends the night
-ROUND "1" -down- "0..1" VOTE_TALLY : ends the day
 @enduml

@@ -1,13 +1,12 @@
-' Style chung cho mọi diagram của docs: UML chuẩn, nét vẽ tay, trắng đen,
-' đường nối chỉ thẳng hoặc gấp khúc vuông (linetype ortho).
-!option handwritten true
+' Style chung cho mọi diagram của docs và report: UML chuẩn, nét thẳng, trắng đen,
+' đường nối là các đoạn thẳng (linetype polyline: Graphviz chừa chỗ cho nhãn, ortho thì không).
 skinparam monochrome false
 skinparam defaultFontColor black
 skinparam BorderColor black
 skinparam BackgroundColor white
 skinparam shadowing false
 skinparam backgroundColor white
-skinparam linetype ortho
+skinparam linetype polyline
 skinparam defaultFontName "DejaVu Sans"
 skinparam defaultFontSize 13
 skinparam padding 4

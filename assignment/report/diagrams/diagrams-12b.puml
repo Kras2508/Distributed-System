@@ -25,7 +25,7 @@ package "src/admin" {
     +record(entry): void
     +from(offset): LogEntry[]
   }
-  class KillAfterSwitch {
+  class KillAfterSwitch <<decorator>> {
     +arm(type | null): void
     +wrap(log: ActionLogPort): ActionLogPort
   }
@@ -57,7 +57,6 @@ interface ActionLogPort <<interface>>
 AdminController --> AdminDeps
 AdminDeps --> FaultInjectorPort
 KillAfterSwitch ..|> ActionLogPort
-KillAfterSwitch --> ActionLogPort : wraps
 CLI --> ClientSession
 ClientSession *-- SavedSession
 FAULTS ..> AdminController

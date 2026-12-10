@@ -78,6 +78,26 @@ Clients use Socket.IO namespace \code{/game}. Every command carries a \code{requ
 \label{tab:clientapi}
 \end{table}
 
+\noindent A command can also be answered with a \textbf{transient} reason. The command may or may not take effect later, so the client keeps it pending and resends it with the \textbf{same} \code{requestId}; deduplication makes the resend safe.
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{lY}
+\toprule
+\textbf{Reason} & \textbf{Meaning} \\
+\midrule
+\code{TIMEOUT} & No GM answered within the forwarding window (200\,ms retries for up to 5\,s, ADR-05), or the entry node could not apply the offset in time \\
+\code{NOT\_LEADER} & The node asked is not the GM, or lost the role while the entry was in flight \\
+\code{NOT\_READY} & The GM is elected but its NoOp has not committed yet \\
+\code{NO\_RESULT} & The offset is applied but this node has no recorded result for the requestId yet \\
+\code{JOIN\_LOST} & Only for \code{join}: an earlier attempt through another node won, so this node's token is not in the log; the client joins again with a new requestId (ADR-15) \\
+\bottomrule
+\end{tabularx}
+\caption{Acknowledgement reasons that are not final}
+\label{tab:transient}
+\end{table}
+\noindent Every other reason (\code{BAD\_TOKEN}, \code{BAD\_REQUEST} and the game rejections such as \code{WRONG\_PHASE} or \code{STALE}) is final.
+
 \subsection{Publish/subscribe and consistent reads}
 \begin{itemize}
   \item Topics: \code{game} (public), \code{player:<id>} (own role, inspection result), \code{wolves} (wolf team and wolf choices).

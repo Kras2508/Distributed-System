@@ -63,6 +63,8 @@ GM $\leftrightarrow$ Stats & \code{4100} & Same TCP RPC as between nodes (Could)
 \label{tab:ports}
 \end{table}
 
+\noindent The \code{stats} container runs the Stats service (\code{node dist/scripts/stats-service.js}, port 4100, data in \code{./data/stats}). Its address is the \code{stats} entry of \code{cluster.json}; a node whose configuration has no such entry simply does not run 2PC.
+
 \noindent Faults are injected in the transport layer of each node (drop, delay and partition by sender id) rather than with \code{iptables}. The same mechanism therefore works in unit tests with the in-memory transport and in the Docker deployment.
 
 \subsection{Timing parameters}
