@@ -19,7 +19,8 @@ async function main(): Promise<void> {
   const server = await startStatsServer({
     configPath,
     participant,
-    listenHost: process.env.STATS_LISTEN_HOST ?? '0.0.0.0',
+    // Default: the `stats.host` of the config (127.0.0.1 locally). Docker sets STATS_LISTEN_HOST=0.0.0.0.
+    listenHost: process.env.STATS_LISTEN_HOST,
     onError: (err) => console.error('stats:', err),
   });
   console.log(`Stats service: ${configPath}, data ${dataPath}${reject ? ', --reject (votes ABORT)' : ''}`);

@@ -3,6 +3,8 @@
  * Every party votes YES → COMMIT; a NO or a timeout → ABORT; a coordinator restart reads the decision back from the log.
  */
 import { mkdtemp, rm } from 'node:fs/promises';
+import { createApp } from '../../../src/bootstrap/app';
+import type { Core } from '../../../src/bootstrap/core';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FakeActionLog } from '../../../src/replication/fake-action-log';
@@ -168,5 +170,51 @@ describe('UT-M6-03 Stats file store', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  describe('createApp wiring (KR-10a): the GM runs 2PC with opts.stats ?? core.stats', () => {
+    /** The minimal Core createApp needs, over a FakeActionLog (as the CT-07 reference run does). */
+    const coreWith = (log: FakeActionLog, stats?: StatsClient) =>
+      ({
+        actionLog: log,
+        snapshots: { save: async () => undefined, load: async () => null },
+        forward: { forward: async () => ({ ok: false, reason: 'NOT_LEADER' }), whoIsGM: async () => null },
+        peers: [],
+        status: () => ({ lamport: 0 }),
+        stop: async () => undefined,
+        ...(stats ? { stats } : {}),
+      }) as unknown as Core;
+
+    it('UT-M6-03 core.stats only (cluster.json has a `stats` entry) → a finished game is committed at Stats', async () => {
+      const log = new FakeActionLog();
+      const stats = new StatsParticipant(memStore());
+      const { c, calls } = client(stats);
+      const app = createApp(1, { listen: false });
+      await app.attach(coreWith(log, c));
+      const txId = await endGame(log);
+      expect(calls.prepare).toBe(1);
+      expect(decisions(log)).toEqual(['COMMIT']);
+      expect((await stats.snapshot()).committed[txId]).toBeDefined();
+      await app.stop();
+    });
+
+    it('UT-M6-03 opts.stats overrides core.stats; no client at all → no 2PC entries', async () => {
+      const log = new FakeActionLog();
+      const fromCore = client(new StatsParticipant(memStore()));
+      const fromOpts = client(new StatsParticipant(memStore()));
+      const app = createApp(1, { listen: false, stats: fromOpts.c });
+      await app.attach(coreWith(log, fromCore.c));
+      await endGame(log);
+      expect(fromOpts.calls.prepare).toBe(1);
+      expect(fromCore.calls.prepare).toBe(0);
+      await app.stop();
+
+      const bare = new FakeActionLog();
+      const plain = createApp(1, { listen: false });
+      await plain.attach(coreWith(bare));
+      await endGame(bare);
+      expect(types(bare)).not.toContain('StatsTxPrepare');
+      await plain.stop();
+    });
   });
 });
