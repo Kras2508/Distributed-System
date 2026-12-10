@@ -52,6 +52,23 @@ describe('UT-M1-04 TcpTransport', () => {
     }
   });
 
+  /**
+   * For tests where the peer binds its port only later (it starts offline): the port is probed on 0 and released,
+   * so another process may take it before the peer binds. Then the whole scenario reruns on a newly probed port
+   * (the transports of the failed attempt are stopped first); any other error fails the test.
+   */
+  async function withProbedPort(run: (port: number) => Promise<void>): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      const mark = transports.length;
+      try {
+        return await run(await allocateEphemeralPort());
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EADDRINUSE' || attempt >= 5) throw err;
+        await Promise.all(transports.splice(mark).map((t) => t.stop()));
+      }
+    }
+  }
+
   async function allocateEphemeralPort(): Promise<number> {
     const probe = new TcpTransport({
       selfId: 99,
@@ -168,73 +185,74 @@ describe('UT-M1-04 TcpTransport', () => {
   it('UT-M1-04 reconnects and flushes queued frames when peer disconnects or restarts on same port', async () => {
     const fiA = new FaultInjector({ selfId: 1 });
     const fiB = new FaultInjector({ selfId: 2 });
-    const portB = await allocateEphemeralPort();
-    const reconnects: number[] = [];
+    await withProbedPort(async (portB) => {
+      const reconnects: number[] = [];
 
-    // Start sender before peer is listening so initial connect hits ECONNREFUSED and enters backoff.
-    const a = track(
-      new TcpTransport({
-        selfId: 1,
-        rpcPort: 0,
-        peers: [{ id: 2, host: '127.0.0.1', rpcPort: portB }],
-        faultInjector: fiA,
-        initialBackoffMs: 20,
-        maxBackoffMs: 80,
-        onReconnectScheduled: (_peer, delayMs) => reconnects.push(delayMs),
-      }),
-    );
-    await a.start();
-    const portA = a.boundPort();
+      // Start sender before peer is listening so initial connect hits ECONNREFUSED and enters backoff.
+      const a = track(
+        new TcpTransport({
+          selfId: 1,
+          rpcPort: 0,
+          peers: [{ id: 2, host: '127.0.0.1', rpcPort: portB }],
+          faultInjector: fiA,
+          initialBackoffMs: 20,
+          maxBackoffMs: 80,
+          onReconnectScheduled: (_peer, delayMs) => reconnects.push(delayMs),
+        }),
+      );
+      await a.start();
+      const portA = a.boundPort();
 
-    // Queue a message while peer is offline, after the first connect attempt has failed.
-    await waitUntil(() => reconnects.length >= 1);
-    const queuedBeforeStart = makeEnvelope(1, 1);
-    a.send(2, queuedBeforeStart);
+      // Queue a message while peer is offline, after the first connect attempt has failed.
+      await waitUntil(() => reconnects.length >= 1);
+      const queuedBeforeStart = makeEnvelope(1, 1);
+      a.send(2, queuedBeforeStart);
 
-    const receivedFirst: Envelope[] = [];
-    const b1 = track(
-      new TcpTransport({
-        selfId: 2,
-        rpcPort: portB,
-        peers: [{ id: 1, host: '127.0.0.1', rpcPort: portA }],
-        faultInjector: fiB,
-        initialBackoffMs: 20,
-        maxBackoffMs: 80,
-      }),
-    );
-    b1.onMessage((_from, env) => receivedFirst.push(env));
-    await b1.start();
+      const receivedFirst: Envelope[] = [];
+      const b1 = track(
+        new TcpTransport({
+          selfId: 2,
+          rpcPort: portB,
+          peers: [{ id: 1, host: '127.0.0.1', rpcPort: portA }],
+          faultInjector: fiB,
+          initialBackoffMs: 20,
+          maxBackoffMs: 80,
+        }),
+      );
+      b1.onMessage((_from, env) => receivedFirst.push(env));
+      await b1.start();
 
-    await waitUntil(() => receivedFirst.length === 1);
-    expect(receivedFirst[0]).toEqual(queuedBeforeStart);
+      await waitUntil(() => receivedFirst.length === 1);
+      expect(receivedFirst[0]).toEqual(queuedBeforeStart);
 
-    // Stop peer B, wait until A has seen the disconnect, send while B is down, then restart B on the same port.
-    await b1.stop();
-    await waitUntil(() => !a.isConnected(2));
+      // Stop peer B, wait until A has seen the disconnect, send while B is down, then restart B on the same port.
+      await b1.stop();
+      await waitUntil(() => !a.isConnected(2));
 
-    const sentDuringOutage = makeEnvelope(1, 2);
-    a.send(2, sentDuringOutage);
+      const sentDuringOutage = makeEnvelope(1, 2);
+      a.send(2, sentDuringOutage);
 
-    const receivedAfterRestart: Envelope[] = [];
-    const b2 = track(
-      new TcpTransport({
-        selfId: 2,
-        rpcPort: portB,
-        peers: [{ id: 1, host: '127.0.0.1', rpcPort: portA }],
-        faultInjector: fiB,
-        initialBackoffMs: 20,
-        maxBackoffMs: 80,
-      }),
-    );
-    b2.onMessage((_from, env) => receivedAfterRestart.push(env));
-    await b2.start();
+      const receivedAfterRestart: Envelope[] = [];
+      const b2 = track(
+        new TcpTransport({
+          selfId: 2,
+          rpcPort: portB,
+          peers: [{ id: 1, host: '127.0.0.1', rpcPort: portA }],
+          faultInjector: fiB,
+          initialBackoffMs: 20,
+          maxBackoffMs: 80,
+        }),
+      );
+      b2.onMessage((_from, env) => receivedAfterRestart.push(env));
+      await b2.start();
 
-    const sentAfterRestart = makeEnvelope(1, 3);
-    await waitUntil(() => receivedAfterRestart.length >= 1);
-    a.send(2, sentAfterRestart);
+      const sentAfterRestart = makeEnvelope(1, 3);
+      await waitUntil(() => receivedAfterRestart.length >= 1);
+      a.send(2, sentAfterRestart);
 
-    await waitUntil(() => receivedAfterRestart.length === 2);
-    expect(receivedAfterRestart).toEqual([sentDuringOutage, sentAfterRestart]);
+      await waitUntil(() => receivedAfterRestart.length === 2);
+      expect(receivedAfterRestart).toEqual([sentDuringOutage, sentAfterRestart]);
+    });
   });
 
   it('UT-M1-04 FaultInjector blocks on send and receive and delays delivery with setDelay', async () => {
@@ -292,7 +310,7 @@ describe('UT-M1-04 TcpTransport', () => {
     expect(receivedByB).toHaveLength(1);
   });
 
-  it('UT-M1-04 delivers to multiple onMessage listeners and survives malformed or oversized raw frames', async () => {
+  it('UT-M1-04 delivers to multiple onMessage listeners, skips a malformed frame body but keeps the connection, and drops a connection whose length prefix is broken', async () => {
     const { a, b, portB } = await createPair();
     const listener1: Array<{ from: NodeId; env: Envelope }> = [];
     const listener2: Array<{ from: NodeId; env: Envelope }> = [];
@@ -300,20 +318,31 @@ describe('UT-M1-04 TcpTransport', () => {
     b.onMessage((from, env) => listener1.push({ from, env }));
     b.onMessage((from, env) => listener2.push({ from, env }));
 
-    // Raw TCP client sends malformed JSON frame
+    // A bad frame body between two good ones: the good ones are delivered and the connection stays open.
+    const frameOf = (body: string): Buffer => {
+      const bytes = Buffer.from(body, 'utf8');
+      const frame = Buffer.allocUnsafe(4 + bytes.length);
+      frame.writeUInt32BE(bytes.length, 0);
+      bytes.copy(frame, 4);
+      return frame;
+    };
+    const before = makeEnvelope(1, 70, { type: 'RequestVote' });
+    const after = makeEnvelope(1, 71, { type: 'RequestVote' });
+    const later = makeEnvelope(1, 72, { type: 'RequestVote' });
     const badJsonClient = net.createConnection({ host: '127.0.0.1', port: portB });
     rawSockets.push(badJsonClient);
-    await new Promise<void>((resolve) => {
-      badJsonClient.once('connect', () => {
-        const body = Buffer.from('{not-valid-json', 'utf8');
-        const frame = Buffer.allocUnsafe(4 + body.length);
-        frame.writeUInt32BE(body.length, 0);
-        body.copy(frame, 4);
-        badJsonClient.write(frame);
-      });
-      badJsonClient.once('close', () => resolve());
-      badJsonClient.on('error', () => undefined);
-    });
+    let badJsonClosed = false;
+    badJsonClient.on('close', () => (badJsonClosed = true));
+    badJsonClient.on('error', () => undefined);
+    await new Promise<void>((resolve) => badJsonClient.once('connect', () => resolve()));
+    badJsonClient.write(Buffer.concat([frameOf(JSON.stringify(before)), frameOf('{not-valid-json'), frameOf(JSON.stringify(after))]));
+    await waitUntil(() => listener1.length === 2);
+    badJsonClient.write(frameOf(JSON.stringify(later)));
+    await waitUntil(() => listener1.length === 3);
+    expect(listener1.map((m) => m.env)).toEqual([before, after, later]);
+    expect(badJsonClosed).toBe(false);
+    listener1.length = 0;
+    listener2.length = 0;
 
     // Raw TCP client sends oversized frame header
     const oversizedClient = net.createConnection({ host: '127.0.0.1', port: portB });
@@ -372,60 +401,62 @@ describe('UT-M1-04 TcpTransport', () => {
   });
 
   it('UT-M1-04 reconnect backoff doubles up to maxBackoffMs and resets after a successful connect', async () => {
-    const portB = await allocateEphemeralPort();
-    const delays: number[] = [];
-    const a = track(
-      new TcpTransport({
-        selfId: 1,
-        rpcPort: 0,
-        peers: [{ id: 2, host: '127.0.0.1', rpcPort: portB }],
-        faultInjector: new FaultInjector({ selfId: 1 }),
-        initialBackoffMs: 5,
-        maxBackoffMs: 40,
-        onReconnectScheduled: (peer, delayMs) => {
-          if (peer === 2) delays.push(delayMs);
-        },
-      }),
-    );
-    await a.start();
-    await waitUntil(() => delays.length >= 6);
-    expect(delays.slice(0, 6)).toEqual([5, 10, 20, 40, 40, 40]);
+    await withProbedPort(async (portB) => {
+      const delays: number[] = [];
+      const a = track(
+        new TcpTransport({
+          selfId: 1,
+          rpcPort: 0,
+          peers: [{ id: 2, host: '127.0.0.1', rpcPort: portB }],
+          faultInjector: new FaultInjector({ selfId: 1 }),
+          initialBackoffMs: 5,
+          maxBackoffMs: 40,
+          onReconnectScheduled: (peer, delayMs) => {
+            if (peer === 2) delays.push(delayMs);
+          },
+        }),
+      );
+      await a.start();
+      await waitUntil(() => delays.length >= 6);
+      expect(delays.slice(0, 6)).toEqual([5, 10, 20, 40, 40, 40]);
 
-    const b = track(new TcpTransport({ selfId: 2, rpcPort: portB, peers: [], faultInjector: new FaultInjector({ selfId: 2 }) }));
-    await b.start();
-    await waitUntil(() => a.isConnected(2));
+      const b = track(new TcpTransport({ selfId: 2, rpcPort: portB, peers: [], faultInjector: new FaultInjector({ selfId: 2 }) }));
+      await b.start();
+      await waitUntil(() => a.isConnected(2));
 
-    const before = delays.length;
-    await b.stop();
-    await waitUntil(() => delays.length > before);
-    expect(delays[before]).toBe(5);
+      const before = delays.length;
+      await b.stop();
+      await waitUntil(() => delays.length > before);
+      expect(delays[before]).toBe(5);
+    });
   });
 
   it('UT-M1-04 keeps only the newest maxQueuedFrames frames for an offline peer', async () => {
-    const portB = await allocateEphemeralPort();
-    const a = track(
-      new TcpTransport({
-        selfId: 1,
-        rpcPort: 0,
-        peers: [{ id: 2, host: '127.0.0.1', rpcPort: portB }],
-        faultInjector: new FaultInjector({ selfId: 1 }),
-        initialBackoffMs: 5,
-        maxBackoffMs: 20,
-        maxQueuedFrames: 3,
-      }),
-    );
-    await a.start();
-    for (let i = 1; i <= 10; i++) a.send(2, makeEnvelope(1, i));
+    await withProbedPort(async (portB) => {
+      const a = track(
+        new TcpTransport({
+          selfId: 1,
+          rpcPort: 0,
+          peers: [{ id: 2, host: '127.0.0.1', rpcPort: portB }],
+          faultInjector: new FaultInjector({ selfId: 1 }),
+          initialBackoffMs: 5,
+          maxBackoffMs: 20,
+          maxQueuedFrames: 3,
+        }),
+      );
+      await a.start();
+      for (let i = 1; i <= 10; i++) a.send(2, makeEnvelope(1, i));
 
-    const received: Envelope[] = [];
-    const b = track(new TcpTransport({ selfId: 2, rpcPort: portB, peers: [], faultInjector: new FaultInjector({ selfId: 2 }) }));
-    b.onMessage((_from, env) => received.push(env));
-    await b.start();
+      const received: Envelope[] = [];
+      const b = track(new TcpTransport({ selfId: 2, rpcPort: portB, peers: [], faultInjector: new FaultInjector({ selfId: 2 }) }));
+      b.onMessage((_from, env) => received.push(env));
+      await b.start();
 
-    await waitUntil(() => received.length >= 3);
-    a.send(2, makeEnvelope(1, 11));
-    await waitUntil(() => received.length >= 4);
-    expect(received.map((e) => e.lamport)).toEqual([8, 9, 10, 11]);
+      await waitUntil(() => received.length >= 3);
+      a.send(2, makeEnvelope(1, 11));
+      await waitUntil(() => received.length >= 4);
+      expect(received.map((e) => e.lamport)).toEqual([8, 9, 10, 11]);
+    });
   });
 
   it('UT-M1-04 handles lifecycle edge cases cleanly without leaking handles', async () => {

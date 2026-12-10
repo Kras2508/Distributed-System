@@ -117,6 +117,32 @@ describe('UT-M1-01 LengthPrefixCodec & LengthPrefixDecoder', () => {
     expect(decoder.push(codec.encode(valid))).toEqual([valid]);
   });
 
+  it('UT-M1-01 marks only a broken length prefix (0 or > 4 MB) as desync; a bad frame body is not, and keeps its neighbours', () => {
+    const codec = new LengthPrefixCodec();
+    const good = makeEnvelope({ requestId: '1-200' });
+    const caught = (chunk: Buffer): CodecError => {
+      try {
+        new LengthPrefixDecoder().push(chunk);
+      } catch (err) {
+        return err as CodecError;
+      }
+      throw new Error('push did not throw');
+    };
+
+    const zero = caught(Buffer.concat([codec.encode(good), Buffer.alloc(4, 0), Buffer.from('rest')]));
+    expect(zero.message).toBe('Frame length must be greater than 0');
+    expect(zero.desync).toBe(true);
+    expect(zero.partialFrames).toEqual([good]);
+
+    const tooLarge = Buffer.alloc(4);
+    tooLarge.writeUInt32BE(MAX_FRAME_BYTES + 1, 0);
+    expect(caught(tooLarge).desync).toBe(true);
+
+    const badBody = caught(Buffer.concat([codec.encode(good), rawFrame('{broken'), codec.encode(good)]));
+    expect(badBody.desync).toBe(false);
+    expect(badBody.partialFrames).toEqual([good, good]);
+  });
+
   it('UT-M1-01 rejects malformed JSON and invalid Envelope shapes on push', () => {
     const decoder = new LengthPrefixDecoder();
     const codec = new LengthPrefixCodec();
