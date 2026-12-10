@@ -13,7 +13,7 @@ Transport & TCP via Node.js \code{net}; each node keeps one outbound connection 
 Framing & \code{[uint32 big-endian length N][N bytes of UTF-8 JSON]}, at most 4\,MB per frame \\
 Marshalling & JSON plus schema validation \\
 Stub / skeleton & \code{ElectionStub}, \code{ReplicationStub}, \code{ForwardStub} marshal on the caller side; \code{RpcServer.register(type, handler)} unmarshals and dispatches on the callee side \\
-Call styles & Synchronous RPC (RequestVote, AppendEntries, wait with timeout); asynchronous RPC returning a Promise (Forward). There is no one-way call: a heartbeat is an AppendEntries with no entries and still gets a reply, which check-quorum and the commit offset need \\
+Call styles & Synchronous RPC (RequestVote, AppendEntries, wait with timeout); asynchronous RPC returning a Promise (Forward). There is no one-way call at the RPC level (the transport underneath only sends one-way messages): a heartbeat is an AppendEntries with no entries and still gets a reply, which check-quorum and the commit offset need \\
 Semantics & Client retries with the same requestId $\rightarrow$ at-least-once; GM deduplicates with the table in the log $\rightarrow$ exactly-once effects \\
 Binding & No registry. Addresses are hard-wired in \code{config/cluster.json} (Chapter~2); any node answers \code{WhoIsGM} from its own state, so there is no new single point of failure \\
 Admin & Separate HTTP port \code{500x}, outside the fault injector, so the operator can still control a partitioned node \\

@@ -8,7 +8,7 @@
 | Framing | `[uint32 big-endian: độ dài N][N byte JSON UTF-8]`; giới hạn 4 MB/frame |
 | Marshalling | JSON + kiểm tra schema (class-validator / hàm kiểm tay) |
 | Stub / skeleton | `ElectionStub`, `ReplicationStub`, `ForwardStub` đóng gói; `RpcServer.register(type, handler)` mở gói và gọi hàm |
-| Kiểu gọi | sync RPC (RequestVote, AppendEntries — chờ reply có timeout); async RPC trả Promise (Forward). Không có lời gọi one-way: heartbeat là AppendEntries rỗng và vẫn có reply (check-quorum, commit cần) |
+| Kiểu gọi | sync RPC (RequestVote, AppendEntries — chờ reply có timeout); async RPC trả Promise (Forward). Ở tầng RPC không có lời gọi one-way (tầng transport bên dưới vẫn là gửi một chiều): heartbeat là AppendEntries rỗng và vẫn có reply (check-quorum, commit cần) |
 | Ngữ nghĩa | client retry cùng requestId → at-least-once; GM dedup theo bảng trong log → exactly-once |
 | Binding | Không registry; địa chỉ cố định trong `config/cluster.json`; node nào cũng trả lời `WhoIsGM` |
 
