@@ -17,7 +17,10 @@ export type RaftActionLogDeps = {
   log: LogStore;
   /** Offsets up to this one are covered by the loaded snapshot and are not replayed (default 0: replay from 1). */
   initialReplayOffset?: number;
-  /** A handler threw on `entry`: the other handlers still get it and later entries keep flowing. */
+  /**
+   * A handler threw on `entry`: the other handlers still get it and later entries keep flowing, so this sink
+   * must fail-stop the node (startCore exits the process) or the node runs on with a state the others lack.
+   */
   onHandlerError: (err: unknown, entry: LogEntry) => void;
 };
 
@@ -49,6 +52,8 @@ export class RaftActionLog implements ActionLogPort {
    */
   onCommitted(handler: (entry: LogEntry) => void): void {
     const deliver = (entry: LogEntry): void => {
+      // Also on the live path: a handler registered before replication.start() gets start()'s replay here.
+      if (entry.offset <= this.initialReplayOffset) return;
       try {
         handler(structuredClone(entry));
       } catch (err) {

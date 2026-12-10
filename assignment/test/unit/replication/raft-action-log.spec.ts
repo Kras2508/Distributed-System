@@ -316,6 +316,20 @@ describe('UT-M4-05 RaftActionLog', () => {
     replication.stop();
   });
 
+  it('UT-M4-05 a handler registered before replication.start() also skips offsets up to initialReplayOffset', async () => {
+    const persisted = [makeEntry(1, 1), makeEntry(2, 1), makeEntry(3, 1)];
+    const { consensus, replication, log } = await createNode({ initialTerm: 1, initialCommit: 3, initialEntries: persisted });
+    const actionLog = new RaftActionLog({ consensus, replication, log, initialReplayOffset: 2, onHandlerError });
+
+    const delivered: number[] = [];
+    actionLog.onCommitted((entry) => delivered.push(entry.offset));
+    expect(delivered).toEqual([]);
+
+    replication.start();
+    expect(delivered).toEqual([3]);
+    replication.stop();
+  });
+
   it('UT-M4-05 a throwing handler does not stop the others, each handler gets a copy, and one registered inside a delivery sees each entry once', async () => {
     const { consensus, replication, log } = await createNode({ selfId: 1, nodeIds: [1], initialTerm: 1 });
     replication.start();
