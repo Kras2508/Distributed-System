@@ -15,7 +15,7 @@ describe('UT-M2-01 ClusterConfig', () => {
     expect(cfg.quorum()).toBe(3);
     expect(cfg.heartbeatMs).toBe(300);
     expect(cfg.electionTimeoutMs).toEqual([1500, 3000]);
-    expect(cfg.rpcTimeoutMs).toBe(500);
+    expect(cfg.rpcTimeoutMs).toBe(1500);
     expect(cfg.phaseDeadlineMs).toEqual({ NIGHT: 30000, DAY: 60000 });
     expect(cfg.getNode(4)?.rpcPort).toBe(4004);
     expect(cfg.getNode(99)).toBeUndefined();

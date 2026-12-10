@@ -1,7 +1,7 @@
 {
   "heartbeatMs": 300,
   "electionTimeoutMs": [1500, 3000],
-  "rpcTimeoutMs": 500,
+  "rpcTimeoutMs": 1500,
   "phaseDeadlineMs": { "NIGHT": 30000, "DAY": 60000 },
   "stats": { "host": "stats", "rpcPort": 4100 },
   "nodes": [
