@@ -19,14 +19,20 @@ const VALID_MESSAGE_TYPE_MAP: Record<MessageType, true> = {
 };
 const VALID_MESSAGE_TYPES: ReadonlySet<string> = new Set(Object.keys(VALID_MESSAGE_TYPE_MAP));
 
-/** Base error for framing, JSON parsing, or envelope validation failures. */
+/**
+ * Base error for framing, JSON parsing, or envelope validation failures. `desync` is true when the length prefix
+ * itself is wrong (0 or > MAX_FRAME_BYTES): the stream can no longer be split into frames and the connection must
+ * be dropped. A bad frame body (`desync` false) is skipped and the stream stays usable.
+ */
 export class CodecError extends Error {
   readonly partialFrames: Envelope[];
+  readonly desync: boolean;
 
-  constructor(message: string, partialFrames: Envelope[] = []) {
+  constructor(message: string, partialFrames: Envelope[] = [], desync = false) {
     super(message);
     this.name = 'CodecError';
     this.partialFrames = partialFrames;
+    this.desync = desync;
   }
 }
 
@@ -36,7 +42,7 @@ export class FrameTooLargeError extends CodecError {
   readonly maxBytes: number;
 
   constructor(byteLength: number, maxBytes: number = MAX_FRAME_BYTES, partialFrames: Envelope[] = []) {
-    super(`Frame size ${byteLength} bytes exceeds limit of ${maxBytes} bytes`, partialFrames);
+    super(`Frame size ${byteLength} bytes exceeds limit of ${maxBytes} bytes`, partialFrames, true);
     this.name = 'FrameTooLargeError';
     this.byteLength = byteLength;
     this.maxBytes = maxBytes;
@@ -100,7 +106,7 @@ export class LengthPrefixDecoder {
       const frameLength = working.readUInt32BE(offset);
       if (frameLength === 0) {
         this.buffer = Buffer.alloc(0);
-        throw new CodecError('Frame length must be greater than 0', frames);
+        throw new CodecError('Frame length must be greater than 0', frames, true);
       }
       if (frameLength > MAX_FRAME_BYTES) {
         this.buffer = Buffer.alloc(0);

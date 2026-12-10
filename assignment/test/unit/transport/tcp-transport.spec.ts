@@ -52,6 +52,17 @@ describe('UT-M1-04 TcpTransport', () => {
     }
   });
 
+  /**
+   * For tests where the peer binds its port only later (it starts offline): a fixed port below every OS ephemeral
+   * range (Linux 32768+, Windows/macOS 49152+), one band of 100 per jest worker, so no `listen(0)` elsewhere can
+   * take it in the meantime (a probed-then-released port could be).
+   */
+  let nextFixed = 0;
+  function fixedPort(): number {
+    const worker = Number(process.env.JEST_WORKER_ID ?? '1') % 10;
+    return 30_000 + worker * 100 + (nextFixed++ % 100);
+  }
+
   async function allocateEphemeralPort(): Promise<number> {
     const probe = new TcpTransport({
       selfId: 99,
@@ -168,7 +179,7 @@ describe('UT-M1-04 TcpTransport', () => {
   it('UT-M1-04 reconnects and flushes queued frames when peer disconnects or restarts on same port', async () => {
     const fiA = new FaultInjector({ selfId: 1 });
     const fiB = new FaultInjector({ selfId: 2 });
-    const portB = await allocateEphemeralPort();
+    const portB = fixedPort(); // b binds it only later in the test
     const reconnects: number[] = [];
 
     // Start sender before peer is listening so initial connect hits ECONNREFUSED and enters backoff.
@@ -292,7 +303,7 @@ describe('UT-M1-04 TcpTransport', () => {
     expect(receivedByB).toHaveLength(1);
   });
 
-  it('UT-M1-04 delivers to multiple onMessage listeners and survives malformed or oversized raw frames', async () => {
+  it('UT-M1-04 delivers to multiple onMessage listeners, skips a malformed frame body but keeps the connection, and drops a connection whose length prefix is broken', async () => {
     const { a, b, portB } = await createPair();
     const listener1: Array<{ from: NodeId; env: Envelope }> = [];
     const listener2: Array<{ from: NodeId; env: Envelope }> = [];
@@ -300,20 +311,31 @@ describe('UT-M1-04 TcpTransport', () => {
     b.onMessage((from, env) => listener1.push({ from, env }));
     b.onMessage((from, env) => listener2.push({ from, env }));
 
-    // Raw TCP client sends malformed JSON frame
+    // A bad frame body between two good ones: the good ones are delivered and the connection stays open.
+    const frameOf = (body: string): Buffer => {
+      const bytes = Buffer.from(body, 'utf8');
+      const frame = Buffer.allocUnsafe(4 + bytes.length);
+      frame.writeUInt32BE(bytes.length, 0);
+      bytes.copy(frame, 4);
+      return frame;
+    };
+    const before = makeEnvelope(1, 70, { type: 'RequestVote' });
+    const after = makeEnvelope(1, 71, { type: 'RequestVote' });
+    const later = makeEnvelope(1, 72, { type: 'RequestVote' });
     const badJsonClient = net.createConnection({ host: '127.0.0.1', port: portB });
     rawSockets.push(badJsonClient);
-    await new Promise<void>((resolve) => {
-      badJsonClient.once('connect', () => {
-        const body = Buffer.from('{not-valid-json', 'utf8');
-        const frame = Buffer.allocUnsafe(4 + body.length);
-        frame.writeUInt32BE(body.length, 0);
-        body.copy(frame, 4);
-        badJsonClient.write(frame);
-      });
-      badJsonClient.once('close', () => resolve());
-      badJsonClient.on('error', () => undefined);
-    });
+    let badJsonClosed = false;
+    badJsonClient.on('close', () => (badJsonClosed = true));
+    badJsonClient.on('error', () => undefined);
+    await new Promise<void>((resolve) => badJsonClient.once('connect', () => resolve()));
+    badJsonClient.write(Buffer.concat([frameOf(JSON.stringify(before)), frameOf('{not-valid-json'), frameOf(JSON.stringify(after))]));
+    await waitUntil(() => listener1.length === 2);
+    badJsonClient.write(frameOf(JSON.stringify(later)));
+    await waitUntil(() => listener1.length === 3);
+    expect(listener1.map((m) => m.env)).toEqual([before, after, later]);
+    expect(badJsonClosed).toBe(false);
+    listener1.length = 0;
+    listener2.length = 0;
 
     // Raw TCP client sends oversized frame header
     const oversizedClient = net.createConnection({ host: '127.0.0.1', port: portB });
@@ -372,7 +394,7 @@ describe('UT-M1-04 TcpTransport', () => {
   });
 
   it('UT-M1-04 reconnect backoff doubles up to maxBackoffMs and resets after a successful connect', async () => {
-    const portB = await allocateEphemeralPort();
+    const portB = fixedPort(); // b binds it only later in the test
     const delays: number[] = [];
     const a = track(
       new TcpTransport({
@@ -402,7 +424,7 @@ describe('UT-M1-04 TcpTransport', () => {
   });
 
   it('UT-M1-04 keeps only the newest maxQueuedFrames frames for an offline peer', async () => {
-    const portB = await allocateEphemeralPort();
+    const portB = fixedPort(); // b binds it only later in the test
     const a = track(
       new TcpTransport({
         selfId: 1,

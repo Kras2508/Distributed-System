@@ -1,15 +1,14 @@
 import * as net from 'node:net';
-import { LengthPrefixCodec, LengthPrefixDecoder } from './codec';
+import { CodecError, LengthPrefixCodec, LengthPrefixDecoder } from './codec';
 import type { FaultInjectorPort } from '../shared/ports/fault-injector.port';
 import type { TransportPort } from '../shared/ports/transport.port';
 import type { Envelope, NodeId } from '../shared/types/envelope';
 
+/** Idle time before the OS probes a socket, so one to a `docker kill`ed peer (no FIN/RST) does not stay half-open. */
+const KEEPALIVE_DELAY_MS = 5_000;
+
 /** Network endpoint configuration for a remote cluster peer. */
-export type TcpPeerEndpoint = {
-  id: NodeId;
-  host: string;
-  rpcPort: number;
-};
+export type TcpPeerEndpoint = { id: NodeId; host: string; rpcPort: number };
 
 /** Configuration options for constructing a TcpTransport instance. */
 export type TcpTransportOptions = {
@@ -119,9 +118,7 @@ export class TcpTransport implements TransportPort {
   /** Returns the actual bound TCP listening port (supports ephemeral port 0). */
   boundPort(): number {
     const address = this.server?.address();
-    if (!address || typeof address === 'string') {
-      throw new Error('TcpTransport is not listening');
-    }
+    if (!address || typeof address === 'string') throw new Error('TcpTransport is not listening');
     return address.port;
   }
 
@@ -181,23 +178,24 @@ export class TcpTransport implements TransportPort {
   }
 
   private handleInboundSocket(socket: net.Socket): void {
-    if (!this.running) {
-      socket.destroy();
-      return;
-    }
+    if (!this.running) return void socket.destroy();
 
     this.inboundSockets.add(socket);
     socket.setNoDelay(true);
+    socket.setKeepAlive(true, KEEPALIVE_DELAY_MS);
     const decoder = new LengthPrefixDecoder();
 
     socket.on('data', (chunk: Buffer) => {
       if (!this.running) return;
       let envelopes: Envelope[];
+      let desync = false;
       try {
         envelopes = decoder.push(chunk);
-      } catch {
-        socket.destroy();
-        return;
+      } catch (err: unknown) {
+        if (!(err instanceof CodecError)) return void socket.destroy();
+        // Frames decoded around a bad one are still valid; only a broken length prefix ends the connection.
+        envelopes = err.partialFrames;
+        desync = err.desync;
       }
 
       for (const env of envelopes) {
@@ -206,6 +204,7 @@ export class TcpTransport implements TransportPort {
         if (delay === null) continue;
         this.runWithDelay(delay, () => this.deliver(env));
       }
+      if (desync) socket.destroy();
     });
 
     socket.on('error', () => socket.destroy());
@@ -252,6 +251,7 @@ export class TcpTransport implements TransportPort {
     peer.connected = false;
     const socket = net.createConnection({ host: peer.endpoint.host, port: peer.endpoint.rpcPort });
     socket.setNoDelay(true);
+    socket.setKeepAlive(true, KEEPALIVE_DELAY_MS);
     peer.socket = socket;
 
     socket.on('connect', () => {

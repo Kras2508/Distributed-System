@@ -42,8 +42,16 @@ export class InMemoryNetwork {
     };
   }
 
-  /** Registers a node's transport and optional per-node fault injector with this network. */
+  /**
+   * Registers a node's transport and optional per-node fault injector with this network. A stopped transport of
+   * the same id may be replaced (a restarted node); replacing a running one would silently split its traffic, so
+   * that throws.
+   */
   register(id: NodeId, transport: InMemoryTransport, faultInjector?: FaultInjectorPort): void {
+    const existing = this.nodes.get(id)?.transport;
+    if (existing && existing !== transport && existing.isStarted()) {
+      throw new Error(`InMemoryNetwork: node ${id} is already registered with a running transport`);
+    }
     this.nodes.set(id, { transport, faultInjector });
   }
 
@@ -54,7 +62,8 @@ export class InMemoryNetwork {
 
   /**
    * Routes an envelope from `from` to `to`, applying partition rules, network/node fault
-   * injectors, wire-isolation cloning, and scheduled delivery delay.
+   * injectors, wire-isolation cloning, and scheduled delivery delay. Every fault rule is decided here, at send
+   * time: a partition, drop or delay changed while the message is in flight does not affect it.
    */
   deliver(from: NodeId, to: NodeId, env: Envelope): void {
     const sender = this.nodes.get(from);
