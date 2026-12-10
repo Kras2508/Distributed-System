@@ -6,28 +6,8 @@ const noOp = (offset: number, term: number): LogEntry<'NoOp'> => ({ offset, term
 /** What a node has applied, as comparable tuples. */
 const appliedOf = (node: HarnessNode) => node.committed.map((e) => [e.offset, e.term, e.type]);
 
-/**
- * Proposes on whichever node is the ready GM and advances simulated time until the entry commits. A GM
- * lost mid-way (drops, partition) rejects with NotLeaderError: then retry at the next GM, as a gateway does.
- */
-async function proposeCommitted(h: ClusterHarness, entry: ProposedEntry): Promise<number> {
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    const gm = await h.waitForLeader(10_000);
-    if (!gm.consensus.roleInfo().ready) {
-      await h.advance(100);
-      continue;
-    }
-    let outcome: { offset: number } | Error | undefined;
-    gm.actionLog.propose(entry).then(
-      (res) => (outcome = res),
-      (err: Error) => (outcome = err),
-    );
-    for (let waited = 0; outcome === undefined && waited < 5000; waited += 50) await h.advance(50);
-    if (outcome !== undefined && !(outcome instanceof Error)) return outcome.offset;
-    if (outcome !== undefined && !(outcome instanceof NotLeaderError)) throw outcome;
-  }
-  throw new Error('entry never committed');
-}
+/** Proposes at the ready GM and advances simulated time until it commits (retrying at the next GM). */
+const proposeCommitted = (h: ClusterHarness, entry: ProposedEntry): Promise<number> => h.proposeCommitted(entry);
 
 describe('ClusterHarness Early Integration Tests (QB-09a)', () => {
   let harness: ClusterHarness | null = null;
@@ -170,12 +150,12 @@ describe('ClusterHarness Early Integration Tests (QB-09a)', () => {
       makeApp: (nodeId) => ({
         hooks: {
           lookupProcessed: () => undefined,
-          stateHash: () => `hash-${nodeId}`,
+          stateHash: () => 'hash-app', // same state everywhere: invariant 4 compares it across nodes
         },
         attach: async (core) => {
           attached.push(nodeId);
           expect(core.peers).toHaveLength(2);
-          expect(core.status().stateHash).toBe(`hash-${nodeId}`);
+          expect(core.status().stateHash).toBe('hash-app');
         },
         stop: async () => {
           stopped.push(nodeId);
@@ -226,6 +206,61 @@ describe('ClusterHarness Early Integration Tests (QB-09a)', () => {
 
     await harness.node(3).log.append([noOp(1, 2), noOp(2, 2)]);
     expect(() => harness!.assertInvariants()).toThrow('Log Matching violated between node 1 and node 3 at offset 1');
+  });
+
+  it('CT-H-04 assertInvariants throws when two nodes applied different entries at the same offset, or applied out of order (State Machine Safety)', async () => {
+    jest.useFakeTimers(); // no time passes: what each node applied is only what the test records
+    harness = new ClusterHarness({ n: 3, seed: 7 });
+    await harness.start();
+
+    harness.node(1).committed.push(noOp(1, 1));
+    harness.node(2).committed.push(noOp(1, 1), noOp(2, 1));
+    harness.assertInvariants(); // one node being behind is fine
+
+    harness.node(3).committed.push(noOp(1, 2));
+    expect(() => harness!.assertInvariants()).toThrow('State Machine Safety violated at offset 1: node 1 applied 1/NoOp/, node 3 applied 2/NoOp/');
+
+    harness.node(3).committed.splice(0, 1, noOp(2, 1));
+    expect(() => harness!.assertInvariants()).toThrow('State Machine Safety violated: node 3 applied offset 2 as its #1 entry');
+  });
+
+  it('CT-H-05 assertInvariants throws when two live nodes at the same lastApplied report different stateHash (State Hash)', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(10_000);
+    let diverge = false;
+    harness = new ClusterHarness({
+      n: 3,
+      seed: 7,
+      makeApp: (nodeId) => ({
+        hooks: { lookupProcessed: () => undefined, stateHash: () => (diverge && nodeId === 3 ? 'other' : 'same') },
+        attach: async () => undefined,
+        stop: async () => undefined,
+      }),
+    });
+    await harness.start();
+    await harness.waitForLeader(5000);
+    await harness.advance(1000); // the GM's NoOp is applied everywhere
+    expect(new Set([1, 2, 3].map((id) => harness!.node(id).status().lastApplied)).size).toBe(1);
+    harness.assertInvariants();
+
+    diverge = true;
+    const at = harness.node(1).status().lastApplied;
+    expect(() => harness!.assertInvariants()).toThrow(`State Hash violated at lastApplied ${at}: node 1 has same, node 3 has other`);
+  });
+
+  it('CT-H-06 without an app, status().stateHash is a chain over the applied entries: equal logs give equal hashes, and checkEveryStep runs the invariants inside advance()', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(10_000);
+    harness = new ClusterHarness({ n: 3, seed: 9, checkEveryStep: true });
+    await harness.start();
+    await harness.proposeCommitted({ type: 'NoOp', payload: {} });
+    await harness.advance(1000);
+    const hashes = [1, 2, 3].map((id) => harness!.node(id).status().stateHash);
+    expect(hashes[0]).toMatch(/^[0-9a-f]{64}$/);
+    expect(new Set(hashes).size).toBe(1);
+
+    harness.node(2).committed.push(noOp(99, 9)); // now node 2 applied offset 99 as its next entry
+    await expect(harness.advance(50)).rejects.toThrow('State Machine Safety violated');
   });
 
   it('CT-H-03 proposals commit on every node in order despite setDrop(30) and setDelay(20), and apply identically after heal', async () => {
