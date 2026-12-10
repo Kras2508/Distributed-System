@@ -43,7 +43,8 @@ export class GameNode {
     this.deps = deps;
     const snap = deps.snapshots ? await deps.snapshots.load() : null;
     if (snap) {
-      // Starting empty would silently diverge (the core replays only after lastIncludedOffset), so refuse loudly.
+      // The core delivers the whole log from offset 1 and onCommitted below skips offsets ≤ lastIncludedOffset, so
+      // a bad snapshot would never be corrected by the log: the state would silently diverge. Refuse loudly instead.
       if (typeof snap.state !== 'string') throw new Error('snapshot state is not canonical JSON');
       const restored = decodeState(snap.state);
       if (hashState(restored) !== snap.stateHash) throw new Error(`snapshot hash mismatch at offset ${snap.lastIncludedOffset}`);

@@ -83,7 +83,8 @@ config/cluster.json   # danh sách node cố định
 
 - Snapshot: `SnapshotData.state` là **chuỗi** canonical JSON ở trên (core không cần biết kiểu
   `GameState`), `stateHash = sha256(state)`. Khi khởi động, `GameNode.attach` **từ chối khởi động** nếu
-  `state` không phải chuỗi hoặc hash không khớp: bắt đầu từ state rỗng trong khi core chỉ replay sau
-  `lastIncludedOffset` sẽ làm lệch state mà không ai biết.
+  `state` không phải chuỗi hoặc hash không khớp. Core giao lại cả log từ offset 1, còn `GameNode` tự bỏ
+  các entry có offset ≤ `lastIncludedOffset` vì đã nằm trong snapshot, nên snapshot sai sẽ không bao giờ được
+  log sửa lại và state lệch mà không ai biết.
 - `apply` **không** được đọc `Date.now()`, `Math.random()`, biến môi trường hay thứ tự duyệt `Map`
   không xác định. Mọi ngẫu nhiên lấy từ `seed`; mọi thời gian lấy từ offset.
