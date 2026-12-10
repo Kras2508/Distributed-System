@@ -224,6 +224,12 @@ describe('ClusterHarness Early Integration Tests (QB-09a)', () => {
     harness.node(3).committed.splice(0, 1, { ...noOp(1, 1), payload: { x: 1 } } as unknown as LogEntry);
     expect(() => harness!.assertInvariants()).toThrow('node 1 applied 1/NoOp//{}, node 3 applied 1/NoOp//{"x":1}');
 
+    // The same payload with its keys in another order is the same entry.
+    harness.node(1).committed.splice(0, 1, { ...noOp(1, 1), payload: { a: 1, b: 2 } } as unknown as LogEntry);
+    harness.node(2).committed.splice(0, 1, { ...noOp(1, 1), payload: { a: 1, b: 2 } } as unknown as LogEntry);
+    harness.node(3).committed.splice(0, 1, { ...noOp(1, 1), payload: { b: 2, a: 1 } } as unknown as LogEntry);
+    harness.assertInvariants();
+
     harness.node(3).committed.splice(0, 1, noOp(2, 1));
     expect(() => harness!.assertInvariants()).toThrow('State Machine Safety violated: node 3 applied offset 2 as its #1 entry');
   });

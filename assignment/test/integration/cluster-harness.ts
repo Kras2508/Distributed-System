@@ -1,4 +1,6 @@
 import * as crypto from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { App } from '../../src/bootstrap/app';
 import type { Core } from '../../src/bootstrap/core';
 import { ClusterConfig, type RawClusterConfig } from '../../src/cluster/cluster-config';
@@ -6,6 +8,7 @@ import { ConsensusModule } from '../../src/cluster/consensus';
 import { ElectionTimer } from '../../src/cluster/election-timer';
 import { MetaStore, type FsOps as MetaFsOps } from '../../src/cluster/meta-store';
 import { QuorumTracker } from '../../src/cluster/quorum-tracker';
+import { canonicalJson } from '../../src/game/hash';
 import { ForwardHandler } from '../../src/replication/forward.handler';
 import { LogStore, type FsOps as LogFsOps } from '../../src/replication/log-store';
 import { RaftActionLog } from '../../src/replication/raft-action-log';
@@ -37,7 +40,7 @@ export interface ClusterHarnessOptions {
   seed?: number;
   /** Optional factory creating a game {@link App} per node ID. */
   makeApp?: (nodeId: NodeId) => App;
-  /** RPC timeout of every node (default 500 ms); must exceed the round trip when testing with setDelay(). */
+  /** RPC timeout of every node (default: config/cluster.json); must exceed the round trip when testing with setDelay(). */
   rpcTimeoutMs?: number;
   /** Run {@link ClusterHarness.assertInvariants} after every simulated step of `advance()` (docs/10: "after each tick"). */
   checkEveryStep?: boolean;
@@ -72,9 +75,11 @@ interface InternalNode extends HarnessNode {
 
 const DEFAULT_NODE_COUNT = 5;
 const DEFAULT_SEED = 1;
-const HEARTBEAT_MS = 300;
-const ELECTION_TIMEOUT_MS: [number, number] = [1500, 3000];
-const RPC_TIMEOUT_MS = 500;
+/** Timing comes from the deployed config, so harness tests check the cluster that actually runs (docs/03 §3.5). */
+const DEPLOYED = JSON.parse(readFileSync(join(__dirname, '../../config/cluster.json'), 'utf8')) as RawClusterConfig;
+const HEARTBEAT_MS = DEPLOYED.heartbeatMs;
+const ELECTION_TIMEOUT_MS = DEPLOYED.electionTimeoutMs;
+const RPC_TIMEOUT_MS = DEPLOYED.rpcTimeoutMs;
 const ADVANCE_STEP_MS = 50;
 const MICROTASK_TICKS_PER_STEP = 6;
 
@@ -454,8 +459,8 @@ export class ClusterHarness {
         }
       });
     }
-    // Same term, type, requestId AND payload: two commands that share a requestId but differ in content must not pass.
-    const key = (e: LogEntry) => `${e.term}/${e.type}/${e.requestId ?? ''}/${JSON.stringify(e.payload)}`;
+    // Same term, type, requestId AND payload (key order ignored): same requestId with other content must not pass.
+    const key = (e: LogEntry) => `${e.term}/${e.type}/${e.requestId ?? ''}/${canonicalJson(e.payload)}`;
     for (let i = 0; i < nodes.length; i += 1) {
       for (let j = i + 1; j < nodes.length; j += 1) {
         const [a, b] = [nodes[i], nodes[j]];
