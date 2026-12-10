@@ -31,7 +31,7 @@ Running the GM on several machines raises nine distributed-systems problems. Tab
 \footnotesize
 \begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.13\textwidth}>{\raggedright\arraybackslash}p{0.2\textwidth}Yl}
 \toprule
-\textbf{Problem} & \textbf{Example in the game} & \textbf{Mechanism in v2} & \textbf{Chapter} \\
+\textbf{Problem} & \textbf{Example in the game} & \textbf{Mechanism in WolfNet} & \textbf{Chapter} \\
 \midrule
 P1 GM is a single point of failure & GM crashes during a vote, the game is lost & Replicated log on 5 nodes, automatic GM election, clients attached to an entry node & Ch1, 9, 10 \\
 P2 Crashed or just slow? & GM silent for 3\,s & Heartbeats (empty AppendEntries, answered), randomised election timeout 1.5--3\,s; only \textit{suspect} & Ch2, 9 \\
@@ -44,21 +44,21 @@ P8 Atomic night result & Crash after ``An died'' but before ``An was saved'' & B
 P9 Agreed hanging result & GM dies while counting & Votes and \code{VoteTallied} are entries committed like any other & Ch9 \\
 \bottomrule
 \end{tabularx}
-\caption{The nine problems and how v2 solves them}
+\caption{The nine problems and how WolfNet solves them}
 \label{tab:problems}
 \end{table}
 
 \noindent ``A majority of \textit{players} voted'' is a \textbf{game rule}; ``a majority of \textit{nodes} stored the entry'' is \textbf{consensus}. The two are unrelated and are kept apart throughout the design.
 
-\subsection{What changed from v1 and why}
-The first design (v1) had three theoretical errors. First, the Bully algorithm combined with ``can reach a majority'' can elect two GMs in the same epoch (Section~\ref{sec:election-counter}). Second, ``2PC between the GM and its backups'' is not two-phase commit in the sense of Chapter~7. Third, Lamport timestamps were used to decide the order of actions, which they cannot do. Table~\ref{tab:v1v2} summarises the corrections.
+\subsection{What changed from the first draft and why}
+Our first draft design had three theoretical errors. First, the Bully algorithm combined with ``can reach a majority'' can elect two GMs in the same epoch (Section~\ref{sec:election-counter}). Second, ``2PC between the GM and its backups'' is not two-phase commit in the sense of Chapter~7. Third, Lamport timestamps were used to decide the order of actions, which they cannot do. Table~\ref{tab:v1v2} summarises the corrections.
 
 \begin{table}[H]
 \centering
 \footnotesize
 \begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.14\textwidth}>{\raggedright\arraybackslash}p{0.22\textwidth}YY}
 \toprule
-\textbf{Topic} & \textbf{v1} & \textbf{v2} & \textbf{Reason} \\
+\textbf{Topic} & \textbf{First draft} & \textbf{Final design} & \textbf{Reason} \\
 \midrule
 GM election & Bully: highest ID wins, check ``reachable majority'' & Term-based voting, one vote per term, only for a log at least as up to date, majority of votes & Ch9: vote once per term, quorum to elect a leader \\
 Log sync & Compare offsets, pull the ``newest'' & Log matching on (term, offset), truncate conflicting suffix & Ch9: Raft log replication \\
@@ -71,6 +71,6 @@ Client & Finds the new GM itself & Attached to one entry node, which forwards wr
 Technology & Java vs TypeScript (inconsistent) & TypeScript/NestJS, hand-written distributed core & The core is the subject \\
 \bottomrule
 \end{tabularx}
-\caption{Changes from design v1 to v2}
+\caption{Changes from the first draft to the final design}
 \label{tab:v1v2}
 \end{table}

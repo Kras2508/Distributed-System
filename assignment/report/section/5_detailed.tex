@@ -33,7 +33,7 @@ The snapshot \code{state} is a canonical JSON \textit{string}, with \code{Map} a
 \fig[0.6]{diagrams-12b}{Class diagram: admin HTTP and the command-line clients}
 
 \subsection{Data model}
-The \textbf{single source of truth is \code{log.jsonl}}. Game state, the deduplication table and the clientSeq table can all be rebuilt by replaying the log. There is no database: the ``database'' of WolfNet is the replicated log plus snapshots. The separate write-ahead log of v1 is dropped because the log already is the WAL.
+The \textbf{single source of truth is \code{log.jsonl}}. Game state, the deduplication table and the clientSeq table can all be rebuilt by replaying the log. There is no database: the ``database'' of WolfNet is the replicated log plus snapshots. The separate write-ahead log of the first draft is dropped because the log already is the WAL.
 
 \begin{lstlisting}[style=term]
 data/node-<id>/
