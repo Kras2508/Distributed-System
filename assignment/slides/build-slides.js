@@ -5,10 +5,12 @@ const ReactDOMServer = require('react-dom/server');
 const sharp = require('sharp');
 const gi = require('react-icons/gi');
 const fa = require('react-icons/fa6');
-const { applyTheme } = require(process.env.SKILL + '/scripts/apply_theme.js');
+// applyTheme writes the theme colours into the .pptx (pptxgenjs cannot). It comes from the pptx skill used to build
+// this deck: set PPTX_APPLY_THEME to its apply_theme.js. Without it the deck still builds, in Office's stock colours.
+const applyTheme = process.env.PPTX_APPLY_THEME ? require(process.env.PPTX_APPLY_THEME).applyTheme : null;
 
 const OUT = process.argv[2] || 'WolfNet-slides.pptx';
-const LOGO = '/home/kras/Project/DS/assignment/report/assets/logo.png';
+const LOGO = require('path').join(__dirname, '../report/assets/logo.png');
 
 const HEX = {
   night: '0F172A', ink: '1E293B', slate: '64748B', mist: 'E2E8F0', paper: 'F8FAFC', white: 'FFFFFF',
@@ -425,8 +427,8 @@ async function icon(Comp, color, size = 256) {
     const s = pres.addSlide({ masterName: 'Closing dark', sectionTitle: 'Results' });
     s.addText('What measuring taught us', { placeholder: 'title' });
     const ls = [
-      ['RPC timeout < round trip', '500 ms timeout, 500 ms delay each way: every reply timed out → 28 elections a minute. Fixed: 1500 ms.', '28 → 0'],
-      ['One lost message silenced a backup', 'The GM waited for a lost AppendEntries before the next heartbeat. Fixed: heartbeat on every tick.', '80 → 0'],
+      ['RPC timeout < round trip', '500 ms timeout, 500 ms delay each way: every reply timed out → 152 elections in 5 minutes. Fixed: 1500 ms.', '152 → 0'],
+      ['One lost message silenced a backup', 'The GM waited for a lost AppendEntries before the next heartbeat. Fixed: heartbeat on every tick (1% loss, 10 runs × 2 min).', '80 → 0'],
     ];
     ls.forEach(([t, d, n], i) => {
       const y = 1.55 + i * 1.75;
@@ -444,10 +446,11 @@ async function icon(Comp, color, size = 256) {
     s.addShape(pres.shapes.OVAL, { x: 9.3, y: 1.7, w: 3.3, h: 3.3, fill: { color: C.accent1 }, line: { color: C.accent1 } });
     s.addImage({ data: await icon(gi.GiWolfHowl, HEX.night), x: 9.9, y: 2.3, w: 2.1, h: 2.1, altText: 'Howling wolf' });
     txt(s, 'Questions?', { x: 9.0, y: 5.3, w: 3.9, h: 0.8, fontSize: 36, bold: true, color: HEX.white, align: 'center' });
-    s.addNotes('(Khoa) Điều nhóm học được là phải đo. Lần đo đầu, với trễ 500 ms mỗi chiều, RPC timeout 500 ms ngắn hơn một vòng đi về nên mọi reply đều hết giờ, cụm bầu lại 28 lần mỗi phút; nâng lên 1500 ms thì còn 0. Sau đó lộ ra lỗi thứ hai: GM chờ một AppendEntries bị mất rồi mới gửi heartbeat tiếp, nên một gói mất làm backup tưởng GM chết; giờ heartbeat gửi ở mọi nhịp, 80 lần bầu thừa còn 0. Hướng tiếp: vector clock để debug và client web cho người chơi. Nhóm xin cảm ơn, mời thầy/cô và các bạn đặt câu hỏi.');
+    s.addNotes('(Khoa) Điều nhóm học được là phải đo. Lần đo đầu, với trễ 500 ms mỗi chiều, RPC timeout 500 ms ngắn hơn một vòng đi về nên mọi reply đều hết giờ, cụm bầu lại 152 lần trong 5 phút, khoảng 30 lần mỗi phút; nâng lên 1500 ms thì còn 0. Sau đó lộ ra lỗi thứ hai: GM chờ một AppendEntries bị mất rồi mới gửi heartbeat tiếp, nên một gói mất làm backup tưởng GM chết; giờ heartbeat gửi ở mọi nhịp, 80 lần bầu thừa còn 0. Hướng tiếp: vector clock để debug và client web cho người chơi. Nhóm xin cảm ơn, mời thầy/cô và các bạn đặt câu hỏi.');
   }
 
   await pres.writeFile({ fileName: OUT });
-  await applyTheme(OUT, THEME);
+  if (applyTheme) await applyTheme(OUT, THEME);
+  else console.warn('PPTX_APPLY_THEME not set: theme colours not applied');
   console.log('wrote', OUT);
 })().catch((e) => { console.error(e); process.exit(1); });
