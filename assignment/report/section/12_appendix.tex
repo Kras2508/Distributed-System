@@ -59,7 +59,7 @@ How is read-your-writes guaranteed? & The ACK carries the offset; the entry node
 \textbf{Problem} & \textbf{Technique} & \textbf{FR} & \textbf{NFR} & \textbf{Ch.} \\
 \midrule
 P1 SPOF & Replicated log, automatic GM election, entry node & M1-05, M1-06, M1-08, M4-02, M8-03 & FT-01, AV-01, TR-01 & 1, 9, 10 \\
-P2 Crash or slow & One-way heartbeat, randomised election timeout & M1-04, M2-01--03, M3-01 & AV-02 & 2, 9 \\
+P2 Crash or slow & Heartbeat (empty AppendEntries with a reply), randomised election timeout & M1-04, M2-01--03, M3-01 & AV-02 & 2, 9 \\
 P3 Choosing a GM & Term-based voting, vote once, quorum & M3-01--04 & AV-01 & 8, 9 \\
 P4 Split brain & Term as fencing, quorum commit, check-quorum, CP & M3-02, M3-05, M3-07, M4-02 & CON-03 & 9 \\
 P5 Lost state & Log matching, commit by term, NoOp, snapshot + replay & M3-03, M3-06, M4-01--08 & FT-02, CON-01, CON-04 & 4, 9, 10 \\

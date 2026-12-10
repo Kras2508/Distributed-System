@@ -34,7 +34,7 @@ Running the GM on several machines raises nine distributed-systems problems. Tab
 \textbf{Problem} & \textbf{Example in the game} & \textbf{Mechanism in v2} & \textbf{Chapter} \\
 \midrule
 P1 GM is a single point of failure & GM crashes during a vote, the game is lost & Replicated log on 5 nodes, automatic GM election, clients attached to an entry node & Ch1, 9, 10 \\
-P2 Crashed or just slow? & GM silent for 3\,s & One-way heartbeats, randomised election timeout 1.5--3\,s; only \textit{suspect} & Ch2, 9 \\
+P2 Crashed or just slow? & GM silent for 3\,s & Heartbeats (empty AppendEntries, answered), randomised election timeout 1.5--3\,s; only \textit{suspect} & Ch2, 9 \\
 P3 Who becomes the new GM? & Three backups notice at once & Term-based election, one vote per node per term, only for an up-to-date log, majority needed & Ch8, 9 \\
 P4 Two GMs (split brain) & 3--2 partition, old GM comes back & Vote once per term; minority GM cannot commit; old terms rejected (fencing); check-quorum & Ch9 \\
 P5 New GM lacks state & Who died? Whom did the Seer inspect? & Committed entries are on a majority; election rule guarantees the new GM has them; NoOp; snapshot + replay & Ch4, 9, 10 \\

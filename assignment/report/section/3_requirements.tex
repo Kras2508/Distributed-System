@@ -100,7 +100,7 @@ Requirements are grouped by module. Priorities follow MoSCoW. The owner column r
 FR-M1-01 & TCP between nodes, 4-byte length-prefix framing, automatic reconnect & Must & P1 \\
 FR-M1-02 & Envelope carries term, Lamport time, senderId, requestId & Must & P4, P7 \\
 FR-M1-03 & Stubs/skeletons for Election, Replication and Forward; RPC with timeouts & Must & P2 \\
-FR-M1-04 & One-way heartbeat (empty AppendEntries) every 300\,ms & Must & P2 \\
+FR-M1-04 & Heartbeat every 300\,ms: an empty AppendEntries that is answered, as check-quorum and commit need the reply & Must & P2 \\
 FR-M1-05 & No separate registry; every node answers \code{WhoIsGM}; node list from configuration & Must & P1 \\
 FR-M1-06 & Every node publishes committed events to its own clients, with the offset & Must & P1 \\
 FR-M1-07 & Forward RPC with retries; replies matched by requestId & Must & P7 \\
