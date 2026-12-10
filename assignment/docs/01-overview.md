@@ -47,7 +47,7 @@ chập chờn kéo dài cụm có thể tạm dừng (mất availability) nhưng
 | ID | Vấn đề | Ví dụ trong game | Cách giải v2 | Chương |
 |---|---|---|---|---|
 | P1 | GM là điểm lỗi đơn | GM tắt giữa lúc bỏ phiếu | Replicated log 5 node + tự bầu GM; client nối node cửa ngõ | Ch1, Ch9, Ch10 |
-| P2 | Không phân biệt GM chết hay chậm | GM im 3 s | Heartbeat one-way + election timeout ngẫu nhiên 1,5–3 s; chỉ "nghi ngờ" | Ch2, Ch9 |
+| P2 | Không phân biệt GM chết hay chậm | GM im 3 s | Heartbeat (AppendEntries rỗng, có reply) + election timeout ngẫu nhiên 1,5–3 s; chỉ "nghi ngờ" | Ch2, Ch9 |
 | P3 | Ai làm GM mới? | 3 backup cùng thấy GM chết | Bầu theo term, 1 phiếu/term, chỉ bầu cho log đủ mới, cần đa số | Ch8, Ch9 |
 | P4 | Hai GM cùng lúc | Chia mạng 3–2, GM cũ lag rồi quay lại | Vote-once; GM thiểu số không commit được; term làm fencing; check-quorum | Ch9 |
 | P5 | GM mới không biết trạng thái | Không biết ai chết, Seer soi ai | Entry đã commit nằm trên đa số; luật bầu cử; NoOp; snapshot + replay | Ch4, Ch9, Ch10 |

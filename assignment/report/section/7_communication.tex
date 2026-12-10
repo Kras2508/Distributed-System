@@ -9,11 +9,11 @@ A client stays attached to \textbf{any one node}, its entry node, and does not n
 \toprule
 \textbf{Aspect} & \textbf{Decision} \\
 \midrule
-Transport & TCP via Node.js \code{net}; one connection per node pair, reconnect with 100\,ms to 1\,s backoff \\
+Transport & TCP via Node.js \code{net}; each node keeps one outbound connection to every peer (so two connections per pair, one opened from each side), reconnect with 100\,ms to 1\,s backoff \\
 Framing & \code{[uint32 big-endian length N][N bytes of UTF-8 JSON]}, at most 4\,MB per frame \\
 Marshalling & JSON plus schema validation \\
 Stub / skeleton & \code{ElectionStub}, \code{ReplicationStub}, \code{ForwardStub} marshal on the caller side; \code{RpcServer.register(type, handler)} unmarshals and dispatches on the callee side \\
-Call styles & Synchronous RPC (RequestVote, AppendEntries, wait with timeout); asynchronous RPC returning a Promise (Forward); one-way (heartbeat with no entries) \\
+Call styles & Synchronous RPC (RequestVote, AppendEntries, wait with timeout); asynchronous RPC returning a Promise (Forward). There is no one-way call at the RPC level (the transport underneath only sends one-way messages): a heartbeat is an AppendEntries with no entries and still gets a reply, which check-quorum and the commit offset need \\
 Semantics & Client retries with the same requestId $\rightarrow$ at-least-once; GM deduplicates with the table in the log $\rightarrow$ exactly-once effects \\
 Binding & No registry. Addresses are hard-wired in \code{config/cluster.json} (Chapter~2); any node answers \code{WhoIsGM} from its own state, so there is no new single point of failure \\
 Admin & Separate HTTP port \code{500x}, outside the fault injector, so the operator can still control a partitioned node \\
@@ -36,7 +36,7 @@ interface Envelope<P> {
 }
 \end{lstlisting}
 
-\noindent \textbf{Term rule}, applied by \code{RpcServer} before any handler runs: if \code{env.term < currentTerm}, reply at once with \code{success/granted = false} and the current term; if \code{env.term > currentTerm}, set \code{currentTerm = env.term}, clear \code{votedFor}, fsync, become a backup, then continue.
+\noindent \textbf{Term rule}, applied by \code{RpcServer} before any handler runs (ADR-18). Only \code{RequestVote}, \code{AppendEntries} and the Stats messages (\code{StatsPrepare}, \code{StatsDecision}) are fenced: if \code{env.term < currentTerm}, a \code{RequestVote} or \code{AppendEntries} gets an immediate reply with \code{granted/success = false} and the current term, and a Stats message from a deposed GM is dropped with no reply. \code{Forward} and \code{WhoIsGM} are not fenced, because a node with an old term must still be able to forward a command or ask who the GM is; the GM checks its own role when it proposes. For every message, if \code{env.term > currentTerm}, the node sets \code{currentTerm = env.term}, clears \code{votedFor}, fsyncs, becomes a backup, then continues.
 
 \begin{table}[H]
 \centering
