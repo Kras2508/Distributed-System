@@ -904,4 +904,36 @@ describe('Propose, Raft Figure 8 Commit, and Backtrack Retry (UT-M4-03)', () => 
     expect(peer2()).toEqual({ nextOffset: 6, matchOffset: 5 });
     service.stop();
   });
+
+  it('UT-M4-03-07 two failures for the same nextOffset: the later, shallower one does not undo the deeper backtrack', async () => {
+    const pending: Array<{ args: AppendEntriesArgs; answer: (reply: AppendEntriesReply) => void }> = [];
+    const { consensus, service, manual } = await createNode({
+      selfId: 1,
+      nodeIds: [1, 2, 3],
+      initialTerm: 2,
+      initialEntries: [makeEntry(1, 1), makeEntry(2, 1), makeEntry(3, 2), makeEntry(4, 2)],
+      appendEntriesImpl: async (to, args) => {
+        if (to === 3) {
+          const last = args.entries.length > 0 ? args.entries[args.entries.length - 1].offset : args.prevOffset;
+          return { term: 3, reply: { success: true, lastOffset: last } };
+        }
+        return new Promise((resolve) => pending.push({ args, answer: (reply) => resolve({ term: 3, reply }) }));
+      },
+    });
+    service.start();
+    await consensus.onElectionTimeout();
+    await settle();
+    manual.callbacks[0].cb(); // heartbeat while the first request to node 2 is unanswered
+    await settle();
+    expect(pending.map((p) => p.args.prevOffset)).toEqual([4, 4]);
+
+    pending[0].answer({ success: false, lastOffset: 1, conflictOffset: 2 });
+    await settle();
+    expect(service.peerProgress().get(2)?.nextOffset).toBe(2);
+    pending[1].answer({ success: false, lastOffset: 3, conflictOffset: 4 });
+    await settle();
+    expect(service.peerProgress().get(2)?.nextOffset).toBe(2);
+    expect(pending.slice(2).map((p) => p.args.prevOffset)).toEqual([1]); // only the resend after the deep backtrack
+    service.stop();
+  });
 });

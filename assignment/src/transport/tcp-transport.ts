@@ -4,7 +4,8 @@ import type { FaultInjectorPort } from '../shared/ports/fault-injector.port';
 import type { TransportPort } from '../shared/ports/transport.port';
 import type { Envelope, NodeId } from '../shared/types/envelope';
 
-/** Idle time before the OS probes a socket, so one to a `docker kill`ed peer (no FIN/RST) does not stay half-open. */
+/** Idle time before keepalive probes START; when a socket to a killed peer errors then depends on the OS probe count.
+ * Liveness does not wait for it: RPC timeouts cover a dead peer, and one that comes back RSTs our next write. */
 const KEEPALIVE_DELAY_MS = 5_000;
 
 /** Network endpoint configuration for a remote cluster peer. */

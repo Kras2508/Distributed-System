@@ -222,10 +222,12 @@ export class ReplicationService {
         this.nextOffset.set(peerId, Math.max(this.nextOffset.get(peerId) ?? 0, acked + 1));
         await this.runLogOp(() => this.advanceCommit(leaderTerm));
       } else if (prevOffset > (this.matchOffset.get(peerId) ?? 0)) {
-        const nextAfter = computeBacktrackNextOffset(this.log, next, res.reply);
+        // Never above the current nextOffset: an older failure must not undo a deeper backtrack made meanwhile.
+        const before = this.nextOffset.get(peerId) ?? next;
+        const nextAfter = Math.min(before, computeBacktrackNextOffset(this.log, next, res.reply));
         this.nextOffset.set(peerId, nextAfter);
         // Backtracked: resend at once (no timer), like a heartbeat would even if other requests are still in flight.
-        if (nextAfter < next) void Promise.resolve().then(() => this.replicateToPeer(peerId, true));
+        if (nextAfter < before) void Promise.resolve().then(() => this.replicateToPeer(peerId, true));
       }
     } catch {
       // Transient transport/timeout failures are retried on the next heartbeat.
