@@ -172,7 +172,7 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 |---|---|---|---|
 | ☑ | `KR-08a` AdminController (endpoint docs/08 §8.3) | 2 | UT-M9-01 |
 | ☑ | `KR-08b` `scripts/admin/index.ts` + `faults.ts` (partition, delay, drop, kill) | 1.5 | — |
-| ☐ | `KR-08c` Dockerfile + docker-compose 5 node | 2 | — |
+| ☑ | `KR-08c` Dockerfile + docker-compose 5 node | 2 | — |
 
 ## KR-09 · Bot + đo số liệu — 10/12
 - **File:** `scripts/bots.ts`, `scripts/measure.ts`
@@ -185,7 +185,7 @@ Bạn không bao giờ phải chờ code của Qbao: mọi thứ cần từ lõi
 | ☐ | Việc | Giờ | Test (ID) |
 |---|---|---|---|
 | ☑ | `KR-09a` Bot có seed, retry 30% | 2 | — |
-| ☐ | `KR-09b` `measure.ts`: CH-04, CH-05, kiểm hash từng pha, CT-09 trên Docker | 2 | — |
+| ☑ | `KR-09b` `measure.ts`: CH-04, CH-05, kiểm hash từng pha, CT-09 trên Docker | 2 | — |
 
 ## KR-10 · (Could) Stats service + 2PC — 10/12, chỉ khi M3 đạt sớm
 - **File:** `src/stats/stats.service.ts`, `src/stats/two-phase-coordinator.ts`

@@ -3,10 +3,10 @@
  * Every party votes YES → COMMIT; a NO or a timeout → ABORT; a coordinator restart reads the decision back from the log.
  */
 import { mkdtemp, rm } from 'node:fs/promises';
-import { createApp } from '../../../src/bootstrap/app';
-import type { Core } from '../../../src/bootstrap/core';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createApp } from '../../../src/bootstrap/app';
+import type { Core } from '../../../src/bootstrap/core';
 import { FakeActionLog } from '../../../src/replication/fake-action-log';
 import { FileStatsStore } from '../../../src/stats/file-store';
 import { type GameResult, StatsParticipant, type StatsData, type StatsStore } from '../../../src/stats/stats-participant';
