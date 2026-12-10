@@ -17,7 +17,7 @@ The snapshot \code{state} is a canonical JSON \textit{string}, with \code{Map} a
 
 \subsubsection{Transport layer (M1)}
 \fig[0.6]{diagrams-9}{Class diagram: transport layer}
-\code{TcpTransport} and \code{InMemoryTransport} implement the same \code{TransportPort}. \code{LengthPrefixCodec} splits a TCP byte stream into envelopes. \code{RpcClient} adds request/reply matching and timeouts on top of one-way sends, and the typed stubs (\code{ElectionStub}, \code{ReplicationStub}, \code{ForwardStub}) marshal arguments, in the sense of Chapter~2. \code{FaultInjector} decides for each message whether to drop or delay it.
+{\sloppy The two transports, \code{TcpTransport} and \code{InMemoryTransport}, implement the same \code{TransportPort}. The \code{LengthPrefixCodec} splits a TCP byte stream into envelopes. \code{RpcClient} adds request/reply matching and timeouts on top of one-way sends, and the typed stubs (\code{ElectionStub}, \code{ReplicationStub}, \code{ForwardStub}) marshal arguments, in the sense of Chapter~2. \code{FaultInjector} decides for each message whether to drop or delay it.\par}
 
 \subsubsection{Cluster and replication (M2--M4)}
 \fig[0.75]{diagrams-10}{Class diagram: cluster and replication}
