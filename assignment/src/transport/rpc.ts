@@ -38,8 +38,8 @@ export interface RpcClientOptions {
   /** The gate shared with this node's RpcServer; a reply with a higher term raises the term through it (FR-M3-05). */
   termGate: TermGate;
   scheduler?: RpcScheduler;
-  /** The requestId source shared with this node's RpcServer (default: a new one for `selfId`). */
-  requestIds?: RequestIds;
+  /** The requestId source shared with this node's RpcServer: one per node, so ids never repeat (docs/08 §8.1). */
+  requestIds: RequestIds;
 }
 
 interface PendingCall {
@@ -69,7 +69,7 @@ export class RpcClient {
     this.transport = options.transport;
     this.clock = options.clock;
     this.termGate = options.termGate;
-    this.requestIds = options.requestIds ?? new RequestIds(options.selfId);
+    this.requestIds = options.requestIds;
     this.scheduler = options.scheduler ?? {
       setTimeout: (cb, ms) => globalThis.setTimeout(cb, ms),
       clearTimeout: (h) => globalThis.clearTimeout(h as ReturnType<typeof setTimeout>),

@@ -12,7 +12,7 @@ import type { NodeId } from '../shared/types/envelope';
 import type { Decision, GameResult, StatsParticipant, Vote } from '../stats/stats-participant';
 import type { StatsClient } from '../stats/two-phase-coordinator';
 import { FaultInjector } from '../transport/fault-injector';
-import { RpcServer, TermGate, type RpcClient } from '../transport/rpc';
+import { RequestIds, RpcServer, TermGate, type RpcClient } from '../transport/rpc';
 import { TcpTransport } from '../transport/tcp-transport';
 
 interface PrepareArgs {
@@ -91,6 +91,7 @@ export async function startStatsServer(deps: StatsServerDeps): Promise<StatsServ
     transport,
     clock: new LamportClock(),
     termGate,
+    requestIds: new RequestIds(stats.id),
     onHandlerError: onError,
   });
   server.register<PrepareArgs, { vote: Vote }>('StatsPrepare', async (_from, env) => ({

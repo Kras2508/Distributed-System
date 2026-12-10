@@ -15,7 +15,7 @@ import type {
 } from '../../src/shared/types/envelope';
 import { createSeededRng } from '../../src/transport/fault-injector';
 import { InMemoryNetwork, InMemoryTransport } from '../../src/transport/in-memory-transport';
-import { RpcClient, RpcServer, TermGate } from '../../src/transport/rpc';
+import { RequestIds, RpcClient, RpcServer, TermGate } from '../../src/transport/rpc';
 import { ElectionStub, ReplicationStub } from '../../src/transport/stubs';
 
 const NODE_IDS: NodeId[] = [1, 2, 3, 4, 5];
@@ -138,26 +138,16 @@ async function createTestCluster(seed: number, autoStartTimers = true): Promise<
     const transport = new InMemoryTransport(id, network);
     let consensus!: ConsensusModule;
 
-    // One TermGate for replies (client) and requests (server), as startCore wires it.
+    // One TermGate and one RequestIds for replies (client) and requests (server), as startCore wires them.
     const termGate = new TermGate({
       currentTerm: () => consensus.currentTerm(),
       onHigherTerm: async (term) => {
         await consensus.onHigherTerm(term);
       },
     });
-    const rpcClient = new RpcClient({
-      selfId: id,
-      transport,
-      clock,
-      termGate,
-    });
-
-    const rpcServer = new RpcServer({
-      selfId: id,
-      transport,
-      clock,
-      termGate,
-    });
+    const requestIds = new RequestIds(id);
+    const rpcClient = new RpcClient({ selfId: id, transport, clock, termGate, requestIds });
+    const rpcServer = new RpcServer({ selfId: id, transport, clock, termGate, requestIds });
 
     const electionStub = new ElectionStub(rpcClient, config.rpcTimeoutMs);
     const replicationStub = new ReplicationStub(rpcClient, config.rpcTimeoutMs);
