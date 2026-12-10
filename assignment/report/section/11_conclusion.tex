@@ -5,6 +5,8 @@ The redesign also puts each textbook technique where it belongs. Bully, Lamport-
 
 \paragraph{Results.} The implementation passes all 414 automated tests, including the cluster tests over 50 seeds with Raft's invariants checked after every step, and meets every non-functional target we measured: a new GM answers within 3.8\,s at p95 after the old one is killed, a 500\,ms delay on every link causes no election, commands are acknowledged within 114\,ms at p95 without faults, retries never duplicate an action, and all nodes agree on the state hash after every phase (Section~\ref{sec:results}). Measuring also exposed one wrong parameter, the RPC timeout, which was shorter than a round trip under the delay we promised to tolerate, and, once it was raised, a GM that let one lost message silence a backup long enough to start an election (ADR-19, ADR-20).
 
+\paragraph{Source code and demonstration.} The full source code, tests, documentation and this report are at \url{https://github.com/Kras2508/Distributed-System} (branch \code{main}). The demonstration video, recorded on the five-node Docker cluster with the scenario of Table~\ref{tab:demo}, is at \url{https://drive.google.com/file/d/1EP_tuncGUHdo3_LM49lF8xeBK5XLmqpy/view?usp=sharing}.
+
 \paragraph{Limitations.} No log compaction or \code{InstallSnapshot}, so the log grows for the whole game; a fixed membership; no tolerance of Byzantine nodes, which would require $N \geq 3f+1$; and no availability on the minority side of a partition, which is the price of choosing CP.
 
 \paragraph{Future work.} Log compaction, joint-consensus membership changes, read leases for faster consistent reads, vector clocks for the debugging tool, and a player-facing web client (the current page is a demonstration console).
