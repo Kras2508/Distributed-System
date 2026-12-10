@@ -75,4 +75,4 @@ tiêm lỗi qua HTTP admin). Mỗi test ghi ID để dẫn chứng trong báo c�
 | CH-06 | Kill 2 node bất kỳ giữa ván | Ván kết thúc | FT-01 |
 | CH-07 | Restart node sau 50 entry | Thời gian bắt kịp, hash | FT-02 |
 
-Kết quả ghi vào `report/measurements.csv` (cột: `test_id, run, metric, value, unit, timestamp`).
+Kết quả ghi vào `report/measurements.csv` (cột: `time, test, seed, metric, value, pass`; `pass` để trống với số chỉ để tham khảo).
