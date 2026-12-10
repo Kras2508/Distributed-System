@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import type { App } from '../../src/bootstrap/app';
 import type { Core } from '../../src/bootstrap/core';
 import { ClusterConfig, type RawClusterConfig } from '../../src/cluster/cluster-config';
@@ -9,7 +10,7 @@ import { ForwardHandler } from '../../src/replication/forward.handler';
 import { LogStore, type FsOps as LogFsOps } from '../../src/replication/log-store';
 import { RaftActionLog } from '../../src/replication/raft-action-log';
 import { ReplicationService } from '../../src/replication/replication.service';
-import type { ActionLogPort, LogEntry, RoleInfo } from '../../src/shared/ports/action-log.port';
+import { NotLeaderError, type ActionLogPort, type LogEntry, type ProposedEntry, type RoleInfo } from '../../src/shared/ports/action-log.port';
 import type { LogicalClock } from '../../src/shared/ports/clock.port';
 import type { SnapshotData, SnapshotPort } from '../../src/shared/ports/hooks.port';
 import type {
@@ -36,6 +37,8 @@ export interface ClusterHarnessOptions {
   seed?: number;
   /** Optional factory creating a game {@link App} per node ID. */
   makeApp?: (nodeId: NodeId) => App;
+  /** Run {@link ClusterHarness.assertInvariants} after every simulated step of `advance()` (docs/10: "after each tick"). */
+  checkEveryStep?: boolean;
 }
 
 /** Public view of a node managed by {@link ClusterHarness}. */
@@ -55,6 +58,8 @@ export interface HarnessNode {
   actionLog: ActionLogPort;
   /** Every entry this node delivered through actionLog.onCommitted, in order (for log/apply checks). */
   committed: LogEntry[];
+  /** `/status` of this node; without an app, `stateHash` is a sha256 chain over the applied entries. */
+  status(): NodeStatus;
   app?: App;
 }
 
@@ -165,6 +170,7 @@ export class ClusterHarness {
   private readonly nodesById = new Map<NodeId, InternalNode>();
   private readonly leadersByTerm = new Map<number, Set<NodeId>>();
   private readonly pendingAppStops: Array<Promise<void>> = [];
+  private readonly checkEveryStep: boolean;
   private started = false;
 
   constructor(opts: ClusterHarnessOptions = {}) {
@@ -174,6 +180,7 @@ export class ClusterHarness {
     }
     this.seed = opts.seed ?? DEFAULT_SEED;
     this.makeApp = opts.makeApp;
+    this.checkEveryStep = opts.checkEveryStep ?? false;
     this.nodeIds = Array.from({ length: n }, (_, idx) => idx + 1);
     this.network = new InMemoryNetwork(this.seed);
 
@@ -239,6 +246,7 @@ export class ClusterHarness {
       await jest.advanceTimersByTimeAsync(step);
       await this.flushMicrotasks();
       remaining -= step;
+      if (this.checkEveryStep) this.assertInvariants();
     }
   }
 
@@ -283,6 +291,36 @@ export class ClusterHarness {
       }
     }
     return best;
+  }
+
+  /** Node ids that became GM in each term so far (for "who may ever win" checks). */
+  leadersByTermSnapshot(): Map<number, NodeId[]> {
+    return new Map([...this.leadersByTerm].map(([term, ids]) => [term, [...ids].sort((a, b) => a - b)]));
+  }
+
+  /**
+   * Proposes on whichever node is the ready GM and advances simulated time until the entry commits. A GM lost
+   * mid-way (drops, partition) rejects with NotLeaderError: then retry at the next GM, as a gateway does.
+   * Under heavy drops elections can take several rounds (one AppendEntries in flight per peer, so a lost one
+   * delays that peer's heartbeats by rpcTimeoutMs), hence the generous wait for a GM.
+   */
+  async proposeCommitted(entry: ProposedEntry, attempts = 20): Promise<number> {
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      const gm = await this.waitForLeader(30_000);
+      if (!gm.consensus.roleInfo().ready) {
+        await this.advance(100);
+        continue;
+      }
+      let outcome: { offset: number } | Error | undefined;
+      gm.actionLog.propose(entry).then(
+        (res) => (outcome = res),
+        (err: Error) => (outcome = err),
+      );
+      for (let waited = 0; outcome === undefined && waited < 5000; waited += ADVANCE_STEP_MS) await this.advance(ADVANCE_STEP_MS);
+      if (outcome !== undefined && !(outcome instanceof Error)) return outcome.offset;
+      if (outcome !== undefined && !(outcome instanceof NotLeaderError)) throw outcome;
+    }
+    throw new Error('entry never committed');
   }
 
   /**
@@ -353,7 +391,7 @@ export class ClusterHarness {
     this.network.setDelay(ms);
   }
 
-  /** Verifies Election Safety and Log Matching invariants across all nodes. */
+  /** Verifies the 4 invariants of docs/10: Election Safety, Log Matching, State Machine Safety, State Hash. */
   assertInvariants(): void {
     for (const [term, leaders] of this.leadersByTerm.entries()) {
       if (leaders.size > 1) {
@@ -396,6 +434,50 @@ export class ClusterHarness {
             break;
           }
         }
+      }
+    }
+
+    this.assertStateMachineSafety(allNodes);
+    this.assertStateHashes(allNodes.filter((n) => n.alive));
+  }
+
+  /** Invariant 3: every node applies offsets 1, 2, 3, … once each, and any two nodes applied the same entry at each offset. */
+  private assertStateMachineSafety(nodes: InternalNode[]): void {
+    for (const node of nodes) {
+      node.committed.forEach((entry, idx) => {
+        if (entry.offset !== idx + 1) {
+          throw new Error(`State Machine Safety violated: node ${node.id} applied offset ${entry.offset} as its #${idx + 1} entry`);
+        }
+      });
+    }
+    const key = (e: LogEntry) => `${e.term}/${e.type}/${e.requestId ?? ''}`;
+    for (let i = 0; i < nodes.length; i += 1) {
+      for (let j = i + 1; j < nodes.length; j += 1) {
+        const [a, b] = [nodes[i], nodes[j]];
+        const upTo = Math.min(a.committed.length, b.committed.length);
+        for (let k = 0; k < upTo; k += 1) {
+          if (key(a.committed[k]) !== key(b.committed[k])) {
+            throw new Error(
+              `State Machine Safety violated at offset ${k + 1}: node ${a.id} applied ${key(a.committed[k])}, node ${b.id} applied ${key(b.committed[k])}`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  /** Invariant 4: live nodes that have applied up to the same offset report the same stateHash. */
+  private assertStateHashes(live: InternalNode[]): void {
+    const byApplied = new Map<number, { id: NodeId; hash: string }>();
+    for (const node of live) {
+      const { lastApplied, stateHash } = node.core.status();
+      const first = byApplied.get(lastApplied);
+      if (!first) {
+        byApplied.set(lastApplied, { id: node.id, hash: stateHash });
+      } else if (first.hash !== stateHash) {
+        throw new Error(
+          `State Hash violated at lastApplied ${lastApplied}: node ${first.id} has ${first.hash}, node ${node.id} has ${stateHash}`,
+        );
       }
     }
   }
@@ -476,7 +558,12 @@ export class ClusterHarness {
       },
     });
     const committed: LogEntry[] = [];
-    actionLog.onCommitted((entry) => committed.push(entry));
+    let chainHash = '';
+    actionLog.onCommitted((entry) => {
+      committed.push(entry);
+      const fields = [entry.offset, entry.term, entry.type, entry.requestId ?? null, entry.payload];
+      chainHash = crypto.createHash('sha256').update(chainHash + JSON.stringify(fields)).digest('hex');
+    });
     const app = this.makeApp?.(id);
     const forwardHandler = new ForwardHandler({
       actionLog,
@@ -530,7 +617,7 @@ export class ClusterHarness {
           lastOffset: log.lastOffset(),
           commitOffset: replication.commitOffset(),
           lastApplied: replication.lastApplied(),
-          stateHash: app ? app.hooks.stateHash() : '',
+          stateHash: app ? app.hooks.stateHash() : chainHash,
           lamport: clock.now(),
           peers: quorumTracker.peerStatuses(config.electionTimeoutMs[1]),
         };
@@ -559,6 +646,7 @@ export class ClusterHarness {
       replication,
       actionLog,
       committed,
+      status: () => core.status(),
       app,
       core,
       stopApp,
