@@ -18,7 +18,7 @@ ADR-09 & commitOffset in \code{meta.json} & Kept, to know how far to replay at s
 ADR-10 & Is admin traffic subject to faults? & No: HTTP on port 500x, outside the fault injector \\
 ADR-11 & Are votes public? & Yes, as in standard Werewolf; night actions are not \\
 ADR-12 & Do wolves see each other's choices? & Yes, on topic \code{wolves}; the last wolf entry by offset decides \\
-ADR-13 & A snapshot must tell a \code{Map} or \code{Set} from an array & Tagged canonical JSON (\code{\_\_type}); \code{state} is stored as a string and \code{stateHash = sha256(state)}; a wrong hash stops the node \\
+ADR-13 & A snapshot must tell a \code{Map} or \code{Set} from an array & Tagged canonical JSON (\code{\_\_type}); \code{state} is stored as a string and \code{stateHash = sha256(state)}; a file whose hash does not match is discarded and the node rebuilds from offset 1 of its log, while a verified snapshot that decodes to a different hash (a codec bug) stops the node (Section~\ref{sec:recovery}) \\
 ADR-14 & What ``majority'' means in the day tally & Plurality; a tie at the top hangs nobody \\
 ADR-15 & A join retried through another node & That node answers \code{JOIN\_LOST} instead of handing out a token that is not in the log; the client joins again with a new requestId \\
 ADR-16 & How \code{kill-after} kills ``before a majority'' & The admin layer cannot see replication, so it wraps \code{propose} and exits right after the local append (an approximation) \\
