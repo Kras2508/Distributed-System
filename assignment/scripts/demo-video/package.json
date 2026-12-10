@@ -1,0 +1,12 @@
+{
+  "name": "wolfnet-demo-video",
+  "private": true,
+  "type": "module",
+  "description": "Records the WolfNet demo video by driving frontend/ in Chromium (Playwright). Kept apart from the main package so the project needs no browser.",
+  "scripts": {
+    "record": "node record.mjs"
+  },
+  "dependencies": {
+    "playwright": "^1.50.0"
+  }
+}
