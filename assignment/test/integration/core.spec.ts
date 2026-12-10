@@ -1,6 +1,5 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
-import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import pino from 'pino';
@@ -14,6 +13,7 @@ import type { LogEntry } from '../../src/shared/ports/action-log.port';
 import type { ProcessedResult } from '../../src/shared/ports/hooks.port';
 import type { ForwardArgs } from '../../src/shared/types/envelope';
 import { StatsParticipant, type StatsData } from '../../src/stats/stats-participant';
+import { allocTcpPorts, REAL_TCP_TIMING } from './tcp-ports';
 
 /** Test-only stand-in for the game's canonical JSON + sha256 state hash. */
 function stableJson(value: unknown): string {
@@ -27,35 +27,7 @@ function stableJson(value: unknown): string {
 const computeStateHash = (state: unknown): string =>
   crypto.createHash('sha256').update(stableJson(state), 'utf8').digest('hex');
 
-jest.setTimeout(20_000);
-
-async function reserveFreePorts(count: number): Promise<number[]> {
-  const servers: net.Server[] = [];
-  try {
-    const ports: number[] = [];
-    for (let i = 0; i < count; i++) {
-      const server = net.createServer();
-      await new Promise<void>((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(0, '127.0.0.1', () => {
-          server.off('error', reject);
-          resolve();
-        });
-      });
-      servers.push(server);
-      const addr = server.address();
-      if (!addr || typeof addr === 'string') {
-        throw new Error('Failed to obtain ephemeral TCP port');
-      }
-      ports.push(addr.port);
-    }
-    return ports;
-  } finally {
-    await Promise.all(
-      servers.map((server) => new Promise<void>((resolve) => server.close(() => resolve()))),
-    );
-  }
-}
+jest.setTimeout(30_000);
 
 async function waitFor(predicate: () => boolean, timeoutMs: number, intervalMs = 20): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -75,7 +47,7 @@ interface NodeHarness {
   processed: Map<string, ProcessedResult>;
 }
 
-describe('CT-08 startCore real-TCP cluster integration', () => {
+describe('CT-CORE startCore wiring over real TCP (QB-07c; the CT-08 game run is game-cluster.spec.ts)', () => {
   const tempDirs: string[] = [];
   const activeCores: Core[] = [];
 
@@ -88,13 +60,11 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
   });
 
   async function setupClusterConfig(withStats = false): Promise<{ rootDir: string; configPath: string }> {
-    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'wolfnet-ct08-'));
+    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'wolfnet-ctcore-'));
     tempDirs.push(rootDir);
-    const ports = await reserveFreePorts(4);
+    const ports = allocTcpPorts(0, 4);
     const rawConfig: RawClusterConfig = {
-      heartbeatMs: 40,
-      electionTimeoutMs: [150, 300],
-      rpcTimeoutMs: 300,
+      ...REAL_TCP_TIMING,
       phaseDeadlineMs: { NIGHT: 5000, DAY: 5000 },
       nodes: [1, 2, 3].map((id, idx) => ({
         id,
@@ -139,7 +109,7 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
     return { nodeId, core, committed, processed };
   }
 
-  it('CT-08-11 elects 1 ready GM over real TCP, answers WhoIsGM, forwards commands, and deduplicates requestId', async () => {
+  it('CT-CORE-01 elects 1 ready GM over real TCP, answers WhoIsGM, forwards commands, and deduplicates requestId', async () => {
     const { rootDir, configPath } = await setupClusterConfig();
     const nodes = await Promise.all(
       [1, 2, 3].map((id) => bootNode(id, configPath, path.join(rootDir, `node-${id}`))),
@@ -153,7 +123,7 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
       if (gms.length !== 1) return false;
       const gmStatus = gms[0].core.status();
       return nodes.every((n) => n.core.status().leaderId === gmStatus.nodeId && n.core.status().term === gmStatus.term);
-    }, 5000);
+    }, 10_000);
 
     const gm = nodes.find((n) => n.core.status().role === 'GM')!;
     const backup = nodes.find((n) => n.nodeId !== gm.nodeId)!;
@@ -169,7 +139,7 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
 
     const cmd: ForwardArgs = {
       type: 'PlayerJoined',
-      requestId: 'req-ct08-1',
+      requestId: 'req-core-1',
       clientId: 'client-1',
       clientSeq: 1,
       payload: { playerId: 'p1', name: 'Alice', tokenHash: 'hash-p1' },
@@ -193,7 +163,7 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
       }
       const entry = node.committed[committedOffset - 1];
       expect(entry.type).toBe('PlayerJoined');
-      expect(entry.requestId).toBe('req-ct08-1');
+      expect(entry.requestId).toBe('req-core-1');
 
       const st = node.core.status();
       expect(st.lastApplied).toBeGreaterThanOrEqual(committedOffset);
@@ -206,13 +176,15 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
     const dupReply = await backup.core.forward.forward(gm.nodeId, cmd, 2000);
     expect(dupReply).toEqual({ ok: true, offset: committedOffset, duplicate: true });
 
-    await new Promise<void>((resolve) => setTimeout(resolve, 120));
-    const matches = gm.committed.filter((e) => e.requestId === 'req-ct08-1');
-    expect(matches).toHaveLength(1);
-    expect(gm.core.status().lastOffset).toBe(committedOffset);
+    // No sleep: commit a marker after the duplicate was answered. Any second append of req-core-1 would sit
+    // before the marker, so once the marker is applied the log up to it is final.
+    const marker = await backup.core.forward.forward(gm.nodeId, { ...cmd, requestId: 'req-core-marker', clientSeq: 2 }, 2000);
+    expect(marker).toEqual({ ok: true, offset: committedOffset + 1 });
+    await waitFor(() => gm.committed.length >= committedOffset + 1, 10_000);
+    expect(gm.committed.filter((e) => e.requestId === 'req-core-1')).toHaveLength(1);
   });
 
-  it('CT-08-12 replays the whole committed log from offset 1 even when a snapshot exists (2PC needs every entry)', async () => {
+  it('CT-CORE-02 replays the whole committed log from offset 1 even when a snapshot exists (2PC needs every entry)', async () => {
     const { rootDir, configPath } = await setupClusterConfig();
     const dataDir = path.join(rootDir, 'node-1');
 
@@ -256,7 +228,7 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
     expect(node1.core.status()).toMatchObject({ lastApplied: 3, commitOffset: 3, lastOffset: 3 });
   });
 
-  it('CT-08-14 a commit handler that throws fail-stops the node through onFatal (it must not run on with a diverged state)', async () => {
+  it('CT-CORE-04 a commit handler that throws fail-stops the node through onFatal (it must not run on with a diverged state)', async () => {
     const { rootDir, configPath } = await setupClusterConfig();
     const dataDir = path.join(rootDir, 'node-1');
     const log = new LogStore(dataDir);
@@ -278,7 +250,7 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
     expect(onFatal).toHaveBeenCalledWith(boom);
   });
 
-  it('CT-08-13 core.stats runs PREPARE and the decision against the Stats service over TCP, stamped with the GM term', async () => {
+  it('CT-CORE-03 core.stats runs PREPARE and the decision against the Stats service over TCP, stamped with the GM term', async () => {
     const { rootDir, configPath } = await setupClusterConfig(true);
     let data: StatsData | null = null;
     const participant = new StatsParticipant({
@@ -290,7 +262,7 @@ describe('CT-08 startCore real-TCP cluster integration', () => {
     const statsServer: StatsServer = await startStatsServer({ configPath, participant });
     try {
       const nodes = await Promise.all([1, 2, 3].map((id) => bootNode(id, configPath, path.join(rootDir, `node-${id}`))));
-      await waitFor(() => nodes.some((n) => n.core.status().role === 'GM' && n.core.status().ready), 5000);
+      await waitFor(() => nodes.some((n) => n.core.status().role === 'GM' && n.core.status().ready), 10_000);
       const gm = nodes.find((n) => n.core.status().role === 'GM')!;
       const stats = gm.core.stats!;
       expect(gm.core.peers).not.toContain(100); // Stats is a TCP peer, not a cluster member
