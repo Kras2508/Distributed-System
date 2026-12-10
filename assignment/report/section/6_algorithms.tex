@@ -73,7 +73,7 @@ The night result is atomic because it is \textbf{one} \code{NightResolved} entry
 
 \paragraph{ACID view of the night (Chapter~6).} Atomicity comes from the single entry. Isolation comes from the GM being the only writer and processing entries one by one in offset order. Durability comes from the entry being on a majority of disks.
 
-\subsubsection{Where 2PC does belong (Could)}
+\subsubsection{Where 2PC does belong (Could, implemented)}
 To demonstrate 2PC correctly we place it between two truly independent parties, as in the ``sharding plus replication'' picture of Chapter~7: at game end, \code{GameEnded} is written to the game cluster \textbf{and} the result is written to a separate Stats service with its own storage, which may refuse (full, under maintenance). The cluster's GM is the coordinator. Its COMMIT/ABORT decision is written to the replicated log \textit{before} it is sent, so a coordinator crash does not block the participant: the next GM reads the decision from the log and resends it (Figure~\ref{fig:diagrams-26}). Replicating the coordinator is how Chapter~7's Paxos Commit removes the blocking of 2PC.
 
 \noindent This item is implemented. \code{TwoPhaseCoordinator} runs on the GM and is wired to the Stats client that \code{startCore} builds when \code{cluster.json} has a \code{stats} entry. The Stats service is a separate process (\code{npm run stats}, \code{scripts/stats-service.ts}) that keeps pending and committed results in \code{stats-data.json}; started with \code{--reject} it votes ABORT, which demonstrates the abort path. The Stats server fences PREPARE and decisions by the GM's term (ADR-18).
@@ -96,7 +96,7 @@ The order that matters in the game is \textbf{the log offset assigned by the GM}
 \textbf{Clock} & \textbf{Where} & \textbf{Used for} & \textbf{Chapter} \\
 \midrule
 Log offset & Every entry & The effective order, apply, event dedup at clients & Ch9 \\
-Term & Every inter-node message & Fencing token: reject an old GM & Ch9 \\
+Term & \code{RequestVote}, \code{AppendEntries}, Stats messages (ADR-18) & Fencing token: reject an old GM & Ch9 \\
 clientSeq & Every client request & Drop an older action of the same client that arrives late after a failover & Ch4 \\
 Lamport & Inter-node messages + event log & Merge the logs of 5 nodes into one causally consistent timeline for debugging and the demo & Ch4 \\
 Vector clock & Not implemented (Could) & Planned debug tool: Past(e) of a failure and concurrent event pairs & Ch4 \\

@@ -56,7 +56,7 @@ A write travels down: client $\rightarrow$ gateway of the entry node $\rightarro
 Client $\leftrightarrow$ node & \code{300x} & Socket.IO (WebSocket) \\
 Node $\leftrightarrow$ node & \code{400x} & TCP, frame = \code{[uint32 BE length][JSON envelope]} \\
 Admin $\leftrightarrow$ node & \code{500x} & HTTP JSON; does \textbf{not} pass through the fault injector \\
-GM $\leftrightarrow$ Stats & \code{4100} & Same TCP RPC as between nodes (Could) \\
+GM $\leftrightarrow$ Stats & \code{4100} & Same TCP RPC as between nodes (Could, implemented) \\
 \bottomrule
 \end{tabularx}
 \caption{Ports and protocols}

@@ -36,7 +36,7 @@ UT-M8-03 & Tokens, resume & Wrong token rejected; log holds only the hash; repla
 UT-M8-04 & Fake log & Same contract as the real log: gap-free offsets, ordered callbacks, NotLeader on a backup \\
 UT-M6-01 & Phase controller & All actions in $\rightarrow$ close (all); deadline $\rightarrow$ close (timeout); nothing proposed before ready \\
 UT-M6-02 & Phase recovery & Each of the three half-finished states resumes with the right next entry \\
-UT-M6-03 & 2PC (Could) & All YES $\rightarrow$ COMMIT; any NO or timeout $\rightarrow$ ABORT \\
+UT-M6-03 & 2PC (Could, implemented) & All YES $\rightarrow$ COMMIT; any NO or timeout $\rightarrow$ ABORT \\
 UT-M9-01 & Admin API & Each endpoint calls the matching fault-injector method; bad input $\rightarrow$ 400 \\
 UT-M9-02 & Log merge, status & Merged log ordered by (lamport, nodeId); a dead node shows as down \\
 \bottomrule
