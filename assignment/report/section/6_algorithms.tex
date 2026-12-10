@@ -3,8 +3,8 @@
 \subsection{GM election by term (M3)}
 Each node is in one of three states, Backup $\rightarrow$ Candidate $\rightarrow$ GM (Follower, Candidate and Leader in Raft terms). A GM is legitimate only if a majority of nodes \textit{voted} for it in that exact term, not merely if it can \textit{reach} a majority.
 
-\subsubsection{Counter-example that breaks v1}\label{sec:election-counter}
-Five nodes; GM5 dies. N3 sends ELECTION to N4, but N4's ANSWER is lost. N3 declares itself the winner, sees that it can reach \{1,2,3\}, and sends COORDINATOR with epoch 2. N4 also wins, sees \{1,2,4\}, and sends epoch 2. The v1 rule rejected only \textit{smaller} epochs, so both GMs are accepted. Node 1 and node 2 each follow a different GM. v2 prevents this with two rules: each node votes \textbf{once} per term and stores \code{votedFor} on disk, and any two majorities of the same cluster share at least one node. That shared node can vote for only one of the two candidates, so at most one candidate per term can collect a majority (Figure~\ref{fig:diagrams-23}).
+\subsubsection{Counter-example that breaks the first draft}\label{sec:election-counter}
+Five nodes; GM5 dies. N3 sends ELECTION to N4, but N4's ANSWER is lost. N3 declares itself the winner, sees that it can reach \{1,2,3\}, and sends COORDINATOR with epoch 2. N4 also wins, sees \{1,2,4\}, and sends epoch 2. The first draft's rule rejected only \textit{smaller} epochs, so both GMs are accepted. Node 1 and node 2 each follow a different GM. The final design prevents this with two rules: each node votes \textbf{once} per term and stores \code{votedFor} on disk, and any two majorities of the same cluster share at least one node. That shared node can vote for only one of the two candidates, so at most one candidate per term can collect a majority (Figure~\ref{fig:diagrams-23}).
 
 \subsubsection{Algorithm}
 \begin{enumerate}
@@ -26,7 +26,7 @@ The Bully algorithm (Chapter~8) assumes a synchronous model in which a timeout m
 \subsection{Log replication and commit (M4)}
 Each entry carries \code{(term, offset)}. The \textbf{log matching property} says that if two logs contain an entry with the same term at the same offset, the two logs are identical up to that offset. It holds by induction: a GM creates at most one entry per offset in its term, and a backup accepts new entries only if its entry at \code{prevOffset} has \code{prevTerm}. This lets a backup detect entries left behind by an old GM and remove them.
 
-\subsubsection{Counter-example that breaks v1}
+\subsubsection{Counter-example that breaks offset-only replication}
 The old GM (term 1) writes offset 43 = Vote(A), sends it only to N4, and dies. The new GM (term 2) commits its NoOp at offset 43 and then Vote(B) at offset 44 on \{1,2,3\}. When N4 later receives entry 44, comparing offsets alone makes N4 append Vote(B) while keeping Vote(A) at 43. N4's state now differs from the rest of the cluster, which violates NFR-CON-04. With log matching, N4 sees that its entry at 43 has term 1 instead of 2, truncates it, and copies the GM's entries (Figure~\ref{fig:diagrams-22}).
 
 \subsubsection{Write path}
@@ -59,7 +59,7 @@ The night result is atomic because it is \textbf{one} \code{NightResolved} entry
 \begin{itemize}
   \item Chapter~7 distinguishes two problems. Two-phase commit is \textit{atomic commitment} between \textbf{independent shards}, each of which may abort. \textbf{Replicas} of the same data only need to agree on an order, which is consensus (Paxos/Raft).
   \item A WolfNet backup is a replica. It has no reason to answer PREPARE-FAIL.
-  \item ``Commit when a majority says PREPARE-OK'' is not 2PC at all, because 2PC needs \textit{every} participant to agree. What v1 described was in fact quorum commit of a log.
+  \item ``Commit when a majority says PREPARE-OK'' is not 2PC at all, because 2PC needs \textit{every} participant to agree. What the first draft described was in fact quorum commit of a log.
   \item Chapter~7 also notes that 2PC is blocking and cannot be the basis of fault tolerance, while Paxos Commit is non-blocking. WolfNet's quorum log belongs to the non-blocking group.
 \end{itemize}
 
