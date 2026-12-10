@@ -24,13 +24,18 @@ interface DecisionArgs {
   decision: Decision;
 }
 
-/** StatsClient over `rpc` to the Stats service `statsId`. Never throws: no reply (timeout, dropped) → null / false. */
+/**
+ * StatsClient over `rpc` to the Stats service `statsId`. Never throws: no reply (timeout, dropped) or an unknown vote
+ * → null / false.
+ */
 export function createStatsClient(rpc: RpcClient, statsId: NodeId): StatsClient {
   return {
     async prepare(txId, result, timeoutMs) {
       try {
-        const env = await rpc.call<PrepareArgs, { vote: Vote }>(statsId, 'StatsPrepare', { txId, result }, timeoutMs);
-        return env.payload.vote;
+        const env = await rpc.call<PrepareArgs, { vote: unknown }>(statsId, 'StatsPrepare', { txId, result }, timeoutMs);
+        const vote = env.payload?.vote;
+        // Anything but a known vote counts as no vote: the coordinator then aborts (docs/07 §7.10).
+        return vote === 'VOTE-COMMIT' || vote === 'VOTE-ABORT' ? vote : null;
       } catch {
         return null;
       }

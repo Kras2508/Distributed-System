@@ -4,7 +4,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import pino from 'pino';
 import { startCore, type Core, type CoreDeps } from '../../src/bootstrap/core';
-import { startStatsServer, type StatsServer } from '../../src/bootstrap/stats-rpc';
+import { createStatsClient, startStatsServer, type StatsServer } from '../../src/bootstrap/stats-rpc';
+import { LamportClock } from '../../src/clock/lamport';
+import { FaultInjector } from '../../src/transport/fault-injector';
+import { RequestIds, RpcClient, TermGate } from '../../src/transport/rpc';
+import { TcpTransport } from '../../src/transport/tcp-transport';
 import type { RawClusterConfig } from '../../src/cluster/cluster-config';
 import { MetaStore } from '../../src/cluster/meta-store';
 import { LogStore } from '../../src/replication/log-store';
@@ -279,6 +283,61 @@ describe('CT-CORE startCore wiring over real TCP (QB-07c; the CT-08 game run is 
       expect(await stats.prepare('game-8', { winner: 'VILLAGE', gameEndedOffset: 9 }, 200)).toBeNull();
       expect(await stats.decide('game-8', 'ABORT', 200)).toBe(false);
     } finally {
+      await statsServer.stop();
+    }
+  });
+
+  it('CT-CORE-05 Stats drops PREPARE and decisions stamped with a term below the highest GM term seen, and an unknown vote reads as none', async () => {
+    const { configPath } = await setupClusterConfig(true);
+    const config = JSON.parse(await fs.readFile(configPath, 'utf8')) as RawClusterConfig;
+    const prepared: string[] = [];
+    const decided: string[] = [];
+    const statsServer = await startStatsServer({
+      configPath,
+      participant: {
+        prepare: async (txId) => {
+          prepared.push(txId);
+          return (txId === 'odd' ? 'MAYBE' : 'VOTE-COMMIT') as 'VOTE-COMMIT';
+        },
+        decide: async (txId) => {
+          decided.push(txId);
+          return 'ACK' as const;
+        },
+      },
+    });
+
+    // Node 1's RPC endpoint with a term the test sets: GM of term 5, then a deposed GM still at term 3.
+    let term = 5;
+    const self = config.nodes[0];
+    const transport = new TcpTransport({
+      selfId: self.id,
+      host: self.host,
+      rpcPort: self.rpcPort,
+      peers: [{ id: 100, host: '127.0.0.1', rpcPort: config.stats!.rpcPort }],
+      faultInjector: new FaultInjector({ selfId: self.id, seed: 1 }),
+    });
+    const termGate = new TermGate({ currentTerm: () => term, onHigherTerm: () => undefined });
+    const rpc = new RpcClient({ selfId: self.id, transport, clock: new LamportClock(), termGate, requestIds: new RequestIds(self.id) });
+    const stats = createStatsClient(rpc, 100);
+    await transport.start();
+    try {
+      expect(await stats.prepare('g-5', { winner: 'WOLVES', gameEndedOffset: 5 }, 2000)).toBe('VOTE-COMMIT');
+      expect(statsServer.term()).toBe(5);
+
+      term = 3;
+      expect(await stats.prepare('g-3', { winner: 'VILLAGE', gameEndedOffset: 3 }, 300)).toBeNull();
+      expect(await stats.decide('g-5', 'ABORT', 300)).toBe(false);
+      expect(prepared).toEqual(['g-5']); // the stale requests never reached the participant
+      expect(decided).toEqual([]);
+      expect(statsServer.term()).toBe(5);
+
+      term = 5;
+      expect(await stats.decide('g-5', 'COMMIT', 2000)).toBe(true);
+      expect(await stats.prepare('odd', { winner: 'WOLVES', gameEndedOffset: 9 }, 2000)).toBeNull();
+      expect(prepared).toEqual(['g-5', 'odd']);
+      expect(decided).toEqual(['g-5']);
+    } finally {
+      await transport.stop();
       await statsServer.stop();
     }
   });
