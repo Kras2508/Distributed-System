@@ -1,5 +1,6 @@
 @startuml
 !include ../../docs/diagrams/style.iuml
+left to right direction
 skinparam ranksep 80
 actor "Operator" as O
 actor "Phase timer" as T <<system>>

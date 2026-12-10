@@ -1,5 +1,6 @@
 @startuml
 !include style.iuml
+left to right direction
 skinparam ranksep 80
 actor "Người vận hành" as O
 actor "Đồng hồ pha" as T <<hệ thống>>
