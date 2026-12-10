@@ -13,11 +13,18 @@ ADR-04 & A deadline counted from commit time is not consistent across nodes & Lo
 ADR-05 & Forwarding during an election & Queue, retry every 200\,ms for up to 5\,s, then \code{TIMEOUT} \\
 ADR-06 & Where tokens are created & On the entry node; the log stores only \code{sha256(token)} \\
 ADR-07 & playerId must be deterministic & The entry node creates \code{p-<nodeId>-<uuid>} and puts it in the payload \\
-ADR-08 & Where the seed is created & The GM draws it with \code{crypto.randomInt} before appending; \code{apply} only reads it \\
+ADR-08 & Where the seed is created & The entry node (\code{GameService.start}) draws it with \code{crypto.randomInt} and puts it in \code{GameStarted\{seed, requestedBy\}}; \code{apply} only reads it \\
 ADR-09 & commitOffset in \code{meta.json} & Kept, to know how far to replay at start-up; never apply beyond it before a GM is known \\
 ADR-10 & Is admin traffic subject to faults? & No: HTTP on port 500x, outside the fault injector \\
 ADR-11 & Are votes public? & Yes, as in standard Werewolf; night actions are not \\
 ADR-12 & Do wolves see each other's choices? & Yes, on topic \code{wolves}; the last wolf entry by offset decides \\
+ADR-13 & A snapshot must tell a \code{Map} or \code{Set} from an array & Tagged canonical JSON (\code{\_\_type}); \code{state} is stored as a string and \code{stateHash = sha256(state)}; a wrong hash stops the node \\
+ADR-14 & What ``majority'' means in the day tally & Plurality; a tie at the top hangs nobody \\
+ADR-15 & A join retried through another node & That node answers \code{JOIN\_LOST} instead of handing out a token that is not in the log; the client joins again with a new requestId \\
+ADR-16 & How \code{kill-after} kills ``before a majority'' & The admin layer cannot see replication, so it wraps \code{propose} and exits right after the local append (an approximation) \\
+ADR-17 & Does \code{createApp} open ports? & Yes by default; tests and the cluster harness pass \code{\{listen: false\}} \\
+ADR-18 & Which messages are fenced by term & \code{RequestVote}, \code{AppendEntries} and the Stats messages; \code{Forward} and \code{WhoIsGM} are not, the GM checks its own role when proposing. A higher term in any message still raises the receiver's term \\
+ADR-19 & RPC timeout & 1500\,ms instead of 500\,ms: it must exceed the round trip at the largest tolerated delay (2 $\times$ 500\,ms), otherwise every reply times out and check-quorum causes spurious elections (Section~\ref{sec:results}) \\
 \bottomrule
 \end{longtable}
 

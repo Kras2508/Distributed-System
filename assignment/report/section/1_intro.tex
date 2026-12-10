@@ -42,7 +42,7 @@ Every player action, and every decision of the GM (closing a phase, the night re
 \subsection{Scope}
 \textbf{In scope:} term-based leader election, log replication with log matching, quorum commit, snapshot and replay on restart, exactly-once effects through request deduplication, a night barrier, a self-written RPC layer, publish/subscribe to clients, fault injection, and a five-node Docker deployment.
 
-\textbf{Out of scope:} log compaction and \code{InstallSnapshot}, cluster membership changes, Byzantine faults, MapReduce, edge caching, physical clock synchronisation (Berkeley/Cristian), and a web UI. Two-phase commit with a Stats service and vector clocks are optional (``Could'') items.
+\textbf{Out of scope:} log compaction and \code{InstallSnapshot}, cluster membership changes, Byzantine faults, MapReduce, edge caching, physical clock synchronisation (Berkeley/Cristian), and a production web client. A small React page drives the demonstration (Section~\ref{sec:demo-ui}); it uses the same client protocol as the CLI. Of the two optional (``Could'') items, two-phase commit with a Stats service is implemented and vector clocks are not.
 
 \subsection{Technology}
 TypeScript on Node.js 22 LTS, NestJS for modules, dependency injection and the WebSocket gateway, Socket.IO between clients and nodes, pino for logging and Jest for tests. The distributed core (RPC, election, replication, deduplication, barrier) is written by hand on the Node.js \code{net} module. We deliberately do not use etcd, ZooKeeper, Kafka or gRPC for the core, because they would replace exactly the part the course asks us to build. Kafka would also add another centralised dependency.

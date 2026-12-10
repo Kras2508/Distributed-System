@@ -7,7 +7,7 @@ The class model is split by layer. Names match the source files under \code{src/
 \fig[0.45]{diagrams-8}{Class diagram: the shared contract between the core and the game}
 \code{ActionLogPort} is the only interface shared between the consensus core and the game. The core guarantees three properties:
 \begin{enumerate}
-  \item \code{onCommitted} is called exactly once for each offset, in strictly increasing order without gaps, on \textbf{every} node (GM and backups), including during replay at start-up;
+  \item \code{onCommitted} is called exactly once for each offset, in strictly increasing order without gaps, on \textbf{every} node (GM and backups), including during replay at start-up. At start-up the core delivers the committed log from offset 1; \code{GameNode} itself skips the offsets already contained in its snapshot;
   \item every node receives the same entry at the same offset;
   \item \code{propose()} resolves only after the entry is committed, that is, stored on a majority.
 \end{enumerate}
@@ -76,7 +76,7 @@ CLUSTER\_MEMBER & Config + memory & -- & Status is not persisted \\
 \midrule
 \code{NoOp} & New GM & \code{\{\}} & None on the game; committing it commits earlier-term entries \\
 \code{PlayerJoined} & Entry node & \code{playerId, name, tokenHash} & Adds a player; the first is the host \\
-\code{GameStarted} & GM & \code{seed, requestedBy} & Assigns roles from the seed \\
+\code{GameStarted} & Entry node (host) & \code{seed, requestedBy} & Assigns roles from the seed \\
 \code{PhaseStarted} & GM & \code{phase, round, deadlineMs} & Opens a phase, clears actions or votes \\
 \code{NightAction} & Client & \code{kind, targetId} & Replaces the same actor's previous action \\
 \code{CastVote} & Client & \code{targetId} & Replaces the same voter's previous vote \\
@@ -84,7 +84,7 @@ CLUSTER\_MEMBER & Config + memory & -- & Status is not persisted \\
 \code{NightResolved} & GM & \code{round, deaths[], seerResult} & Marks deaths; a second one for the same round is ignored \\
 \code{VoteTallied} & GM & \code{round, hanged, counts} & Marks the hanged player; a second one is ignored \\
 \code{GameEnded} & GM & \code{winner} & Phase \code{ENDED}; roles become public \\
-\code{StatsTx*} & GM & \code{txId, decision} & 2PC bookkeeping (Could) \\
+\code{StatsTx*} & GM & \code{txId, decision} & 2PC bookkeeping with the Stats service \\
 \bottomrule
 \end{longtable}
 

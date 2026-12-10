@@ -56,12 +56,14 @@ A write travels down: client $\rightarrow$ gateway of the entry node $\rightarro
 Client $\leftrightarrow$ node & \code{300x} & Socket.IO (WebSocket) \\
 Node $\leftrightarrow$ node & \code{400x} & TCP, frame = \code{[uint32 BE length][JSON envelope]} \\
 Admin $\leftrightarrow$ node & \code{500x} & HTTP JSON; does \textbf{not} pass through the fault injector \\
-GM $\leftrightarrow$ Stats & \code{4100} & Same TCP RPC as between nodes (Could) \\
+GM $\leftrightarrow$ Stats & \code{4100} & Same TCP RPC as between nodes (Could, implemented) \\
 \bottomrule
 \end{tabularx}
 \caption{Ports and protocols}
 \label{tab:ports}
 \end{table}
+
+\noindent The \code{stats} container runs the Stats service (\code{node dist/scripts/stats-service.js}, port 4100, data in \code{./data/stats}). Its address is the \code{stats} entry of \code{cluster.json}; a node whose configuration has no such entry simply does not run 2PC.
 
 \noindent Faults are injected in the transport layer of each node (drop, delay and partition by sender id) rather than with \code{iptables}. The same mechanism therefore works in unit tests with the in-memory transport and in the Docker deployment.
 

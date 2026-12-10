@@ -32,11 +32,10 @@ class VOTE_TALLY {
   +hanged: string | null
   +counts: json
 }
+ROUND "1" -up- "0..1" VOTE_TALLY : kết thúc ngày
+ROUND "1" -left- "0..1" NIGHT_RESULT : kết thúc đêm
 ROUND "1" -right- "0..*" NIGHT_ACTION : nhận
-NIGHT_ACTION "0..*" -right- "1" PLAYER : thực hiện
-ROUND "1" -right- "0..*" VOTE : nhận
+ROUND "1" -down- "0..*" VOTE : nhận
+NIGHT_ACTION "0..*" -down- "1" PLAYER : thực hiện
 VOTE "0..*" -right- "1" PLAYER : bỏ
-NIGHT_ACTION -[hidden]down- VOTE
-ROUND "1" -down- "0..1" NIGHT_RESULT : kết thúc đêm
-ROUND "1" -down- "0..1" VOTE_TALLY : kết thúc ngày
 @enduml
