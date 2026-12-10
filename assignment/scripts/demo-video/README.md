@@ -19,6 +19,8 @@ Kết quả: `assignment/demo/wolfnet-demo.mp4`, dài khoảng 4–7 phút (tu�
 | 6 | Tab **Log nhân bản**, xếp theo offset rồi theo Lamport | Mọi node cùng log, gộp log nhân quả |
 | 7 | Người đã chết thử bỏ phiếu → `NOT_ALIVE`; chơi tới hết ván | Kiểm luật trong apply (ADR-02), kết quả ván |
 
+Thứ tự khác docs/11 ở một chỗ: *kill-after PhaseClosed* (bước 4 của docs/11) được làm ngay ở đêm 1, trước *Kill GM lúc bỏ phiếu* (bước 3). Lý do: video tự động không chọn được kết quả ván, nên cảnh cần ban đêm được làm ở đêm đầu tiên, khi chắc chắn ván còn chạy. Các node đã chết được khởi động lại (cảnh 4) trước khi chia mạng, vì chia 2 | 3 cần đủ 5 node.
+
 Nếu ván kết thúc sớm (ví dụ treo trúng Sói duy nhất ngày 1) thì script bỏ qua cảnh 3 và 7, các cảnh còn lại vẫn chạy.
 
 ## Cần có

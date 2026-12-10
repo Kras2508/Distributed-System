@@ -2,7 +2,7 @@
 
 Chuẩn bị: 1 màn hình chia 4 ô — (1) `npm run admin -- watch` (bảng role/term/commit 5 node, refresh 500 ms),
 (2)(3)(4) ba client CLI nối node 1, 2, 3. Các client còn lại chạy bot (`npm run bots -- 3`).
-Deadline demo: đêm 15 s, ngày 25 s.
+Deadline pha: đêm 30 s, ngày 60 s (`config/cluster.json`; barrier thường đóng pha sớm hơn).
 
 | # | Thời lượng | Hành động | Người nói | Điểm cần chỉ |
 |---|---|---|---|---|
