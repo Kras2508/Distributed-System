@@ -166,6 +166,8 @@ describe('QB-09b CT-01…06 over 50 seeds on the ClusterHarness (invariants afte
       await h.waitForLeader(5000);
       h.setDrop(30);
       const acked: number[] = [];
+      // docs/10 asks for 500 proposals under 30% drop: CT-06-01 (replication.spec) runs 500 on one seed; here 20 per
+      // seed × 50 seeds = 1 000 proposals spread over 50 schedules, keeping the suite near 20 s instead of minutes.
       for (let i = 0; i < 20; i += 1) {
         acked.push(await h.proposeCommitted({ type: 'NoOp', requestId: `s${seed}-${i}`, payload: {} }));
       }

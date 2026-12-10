@@ -37,6 +37,8 @@ export interface ClusterHarnessOptions {
   seed?: number;
   /** Optional factory creating a game {@link App} per node ID. */
   makeApp?: (nodeId: NodeId) => App;
+  /** RPC timeout of every node (default 500 ms); must exceed the round trip when testing with setDelay(). */
+  rpcTimeoutMs?: number;
   /** Run {@link ClusterHarness.assertInvariants} after every simulated step of `advance()` (docs/10: "after each tick"). */
   checkEveryStep?: boolean;
 }
@@ -137,11 +139,11 @@ class MemoryLogicalClock implements LogicalClock {
   }
 }
 
-function makeClusterConfig(nodeIds: NodeId[], selfId: NodeId): ClusterConfig {
+function makeClusterConfig(nodeIds: NodeId[], selfId: NodeId, rpcTimeoutMs = RPC_TIMEOUT_MS): ClusterConfig {
   const raw: RawClusterConfig = {
     heartbeatMs: HEARTBEAT_MS,
     electionTimeoutMs: ELECTION_TIMEOUT_MS,
-    rpcTimeoutMs: RPC_TIMEOUT_MS,
+    rpcTimeoutMs,
     phaseDeadlineMs: { NIGHT: 30_000, DAY: 60_000 },
     nodes: nodeIds.map((id) => ({
       id,
@@ -171,6 +173,7 @@ export class ClusterHarness {
   private readonly leadersByTerm = new Map<number, Set<NodeId>>();
   private readonly pendingAppStops: Array<Promise<void>> = [];
   private readonly checkEveryStep: boolean;
+  private readonly rpcTimeoutMs: number;
   private started = false;
 
   constructor(opts: ClusterHarnessOptions = {}) {
@@ -181,6 +184,7 @@ export class ClusterHarness {
     this.seed = opts.seed ?? DEFAULT_SEED;
     this.makeApp = opts.makeApp;
     this.checkEveryStep = opts.checkEveryStep ?? false;
+    this.rpcTimeoutMs = opts.rpcTimeoutMs ?? RPC_TIMEOUT_MS;
     this.nodeIds = Array.from({ length: n }, (_, idx) => idx + 1);
     this.network = new InMemoryNetwork(this.seed);
 
@@ -450,7 +454,8 @@ export class ClusterHarness {
         }
       });
     }
-    const key = (e: LogEntry) => `${e.term}/${e.type}/${e.requestId ?? ''}`;
+    // Same term, type, requestId AND payload: two commands that share a requestId but differ in content must not pass.
+    const key = (e: LogEntry) => `${e.term}/${e.type}/${e.requestId ?? ''}/${JSON.stringify(e.payload)}`;
     for (let i = 0; i < nodes.length; i += 1) {
       for (let j = i + 1; j < nodes.length; j += 1) {
         const [a, b] = [nodes[i], nodes[j]];
@@ -497,7 +502,7 @@ export class ClusterHarness {
   }
 
   private buildNode(id: NodeId, restartGeneration = 0): InternalNode {
-    const config = makeClusterConfig(this.nodeIds, id);
+    const config = makeClusterConfig(this.nodeIds, id, this.rpcTimeoutMs);
     const disk = this.nodeDisks.get(id)!;
     const fsOps = createMemoryFsOps(disk);
     const dataDir = `/mem/n${id}`;

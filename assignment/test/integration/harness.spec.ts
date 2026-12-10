@@ -208,7 +208,7 @@ describe('ClusterHarness Early Integration Tests (QB-09a)', () => {
     expect(() => harness!.assertInvariants()).toThrow('Log Matching violated between node 1 and node 3 at offset 1');
   });
 
-  it('CT-H-04 assertInvariants throws when two nodes applied different entries at the same offset, or applied out of order (State Machine Safety)', async () => {
+  it('CT-H-04 assertInvariants throws when two nodes applied different entries (term, type, requestId or payload) at the same offset, or applied out of order (State Machine Safety)', async () => {
     jest.useFakeTimers(); // no time passes: what each node applied is only what the test records
     harness = new ClusterHarness({ n: 3, seed: 7 });
     await harness.start();
@@ -218,7 +218,11 @@ describe('ClusterHarness Early Integration Tests (QB-09a)', () => {
     harness.assertInvariants(); // one node being behind is fine
 
     harness.node(3).committed.push(noOp(1, 2));
-    expect(() => harness!.assertInvariants()).toThrow('State Machine Safety violated at offset 1: node 1 applied 1/NoOp/, node 3 applied 2/NoOp/');
+    expect(() => harness!.assertInvariants()).toThrow('State Machine Safety violated at offset 1: node 1 applied 1/NoOp//{}, node 3 applied 2/NoOp//{}');
+
+    // Same term, type and requestId but a different payload is a different entry.
+    harness.node(3).committed.splice(0, 1, { ...noOp(1, 1), payload: { x: 1 } } as unknown as LogEntry);
+    expect(() => harness!.assertInvariants()).toThrow('node 1 applied 1/NoOp//{}, node 3 applied 1/NoOp//{"x":1}');
 
     harness.node(3).committed.splice(0, 1, noOp(2, 1));
     expect(() => harness!.assertInvariants()).toThrow('State Machine Safety violated: node 3 applied offset 2 as its #1 entry');
