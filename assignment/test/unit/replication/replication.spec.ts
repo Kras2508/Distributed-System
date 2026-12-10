@@ -793,6 +793,8 @@ describe('Propose, Raft Figure 8 Commit, and Backtrack Retry (UT-M4-03)', () => 
     const err = await outcome;
     expect(err).toBeInstanceOf(NotLeaderError);
     expect(err).toMatchObject({ leaderId: null, reason: 'NOT_LEADER' });
+    // A propose after stop() gets the same: consensus may still say GM, but this node will not serve it.
+    await expect(service.propose({ type: 'NoOp', payload: {} })).rejects.toMatchObject({ leaderId: null, reason: 'NOT_LEADER' });
   });
 
   it('UT-M4-03-04 triggers immediate backtrack retry on conflict without waiting for heartbeat interval', async () => {

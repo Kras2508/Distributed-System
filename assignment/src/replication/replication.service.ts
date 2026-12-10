@@ -92,7 +92,8 @@ export class ReplicationService {
   /** Proposes a client entry on a ready GM and resolves once committed to a quorum. */
   async propose(entry: ProposedEntry): Promise<ProposeResult> {
     const info = this.consensus.roleInfo();
-    if (!this.running || info.role !== 'GM') throw new NotLeaderError(info.leaderId, 'NOT_LEADER');
+    if (!this.running) throw new NotLeaderError(null, 'NOT_LEADER'); // stopped: no leader hint (not itself)
+    if (info.role !== 'GM') throw new NotLeaderError(info.leaderId, 'NOT_LEADER');
     if (!info.ready) throw new NotLeaderError(info.leaderId, 'NOT_READY');
     const waiter = await this.runLogOp(async () => {
       if (!this.isLeaderInTerm(info.term)) throw new NotLeaderError(this.consensus.roleInfo().leaderId, 'NOT_LEADER');
@@ -245,7 +246,7 @@ export class ReplicationService {
       const entry = this.log.get(nextOffset);
       if (!entry) break;
       this.lastAppliedValue = nextOffset;
-      for (const listener of this.commitListeners) listener(entry);
+      for (const listener of [...this.commitListeners]) listener(entry);
     }
   }
 
