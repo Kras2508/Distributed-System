@@ -255,7 +255,7 @@ describe('UT-M4-05 RaftActionLog', () => {
     replication.stop();
   });
 
-  it('UT-M4-05 onCommitted replays persisted committed entries after initialReplayOffset and delivers live commits in strict ascending order without gaps or duplicates', async () => {
+  it('UT-M4-05 onCommitted replays persisted committed entries from offset 1 and delivers live commits in strict ascending order without gaps or duplicates', async () => {
     const persisted: LogEntry[] = [
       makeEntry(1, 1, 'p1'),
       makeEntry(2, 1, 'p2'),
@@ -273,20 +273,14 @@ describe('UT-M4-05 RaftActionLog', () => {
     replication.start();
     expect(replication.lastApplied()).toBe(4);
 
-    // Snapshot already covered offsets 1..2, so replay should start at offset 3.
-    const actionLog = new RaftActionLog({
-      consensus,
-      replication,
-      log,
-      initialReplayOffset: 2,
-      onHandlerError,
-    });
+    // Even with a snapshot the core hands over the whole log (the app skips what its snapshot covers).
+    const actionLog = new RaftActionLog({ consensus, replication, log, onHandlerError });
 
     const delivered: number[] = [];
     actionLog.onCommitted((entry) => {
       delivered.push(entry.offset);
     });
-    expect(delivered).toEqual([3, 4]);
+    expect(delivered).toEqual([1, 2, 3, 4]);
 
     // Become GM (appends NoOp at offset 5) and propose live entry (offset 6).
     await consensus.onElectionTimeout();
@@ -298,10 +292,10 @@ describe('UT-M4-05 RaftActionLog', () => {
       payload: { targetId: 'p6' },
     });
     expect(res).toEqual({ offset: 6, term: 3 });
-    expect(delivered).toEqual([3, 4, 5, 6]);
+    expect(delivered).toEqual([1, 2, 3, 4, 5, 6]);
     expect(actionLog.lastApplied()).toBe(6);
 
-    // Also verify default initialReplayOffset (0) replays from offset 1 without duplicating live commits.
+    // A handler registered later also replays from offset 1 without duplicating live commits.
     const fullReplay: number[] = [];
     const freshActionLog = new RaftActionLog({ consensus, replication, log, onHandlerError });
     freshActionLog.onCommitted((entry) => {
@@ -310,23 +304,23 @@ describe('UT-M4-05 RaftActionLog', () => {
     expect(fullReplay).toEqual([1, 2, 3, 4, 5, 6]);
 
     await actionLog.propose({ type: 'CastVote', requestId: 'r-live-2', payload: { targetId: 'p7' } });
-    expect(delivered).toEqual([3, 4, 5, 6, 7]);
+    expect(delivered).toEqual([1, 2, 3, 4, 5, 6, 7]);
     expect(fullReplay).toEqual([1, 2, 3, 4, 5, 6, 7]);
 
     replication.stop();
   });
 
-  it('UT-M4-05 a handler registered before replication.start() also skips offsets up to initialReplayOffset', async () => {
+  it('UT-M4-05 a handler registered before replication.start() gets the persisted commits once, through start()', async () => {
     const persisted = [makeEntry(1, 1), makeEntry(2, 1), makeEntry(3, 1)];
     const { consensus, replication, log } = await createNode({ initialTerm: 1, initialCommit: 3, initialEntries: persisted });
-    const actionLog = new RaftActionLog({ consensus, replication, log, initialReplayOffset: 2, onHandlerError });
+    const actionLog = new RaftActionLog({ consensus, replication, log, onHandlerError });
 
     const delivered: number[] = [];
     actionLog.onCommitted((entry) => delivered.push(entry.offset));
     expect(delivered).toEqual([]);
 
     replication.start();
-    expect(delivered).toEqual([3]);
+    expect(delivered).toEqual([1, 2, 3]);
     replication.stop();
   });
 

@@ -21,8 +21,8 @@ export interface RpcServerOptions {
   clock: LogicalClock;
   /** The TermGate shared with this node's RpcClient (one gate per node). */
   termGate: TermGate;
-  /** The requestId source shared with this node's RpcClient, so replies and requests never share an id (default: a new one). */
-  requestIds?: RequestIds;
+  /** The requestId source shared with this node's RpcClient, so replies and requests never share an id. */
+  requestIds: RequestIds;
   /** Observes a handler or onHigherTerm failure (for logging); the request still gets a reply where one is defined. */
   onHandlerError?: (err: unknown, env: Envelope) => void;
 }
@@ -90,7 +90,7 @@ export class RpcServer {
     this.clock = options.clock;
     this.termGate = options.termGate;
     this.onHandlerError = options.onHandlerError;
-    this.requestIds = options.requestIds ?? new RequestIds(options.selfId);
+    this.requestIds = options.requestIds;
 
     this.transport.onMessage((from, env) => {
       void this.handleRequest(from, env);
